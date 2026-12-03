@@ -938,13 +938,18 @@ export class PeerSession2 implements FilePeer {
       this.#sendKeys(space);
       this.#askChains(space);
     }
+    // Behind until now, and showing the current key at last (it took the key we sent, or one handed to it since).
+    const caughtUp = [...this.#behind].filter((space) => shared.has(space));
     this.#behind = behind;
     // A newcomer's join is in its chains: asked for, so it can become a member here. Asked again at every look: a join
     // that came before the key that signed it was known here was turned away, and only asking brings it again.
     for (const space of pending) this.#askChains(space);
     // Let in since: what it asked for while it wasn't came to nothing, so it asks again; and we ask again too, as what
     // it sent us meanwhile was turned away.
-    const opened = [...this.#pending].filter((space) => shared.has(space));
+    // The same for a peer that was behind in a space: it may have asked with its new key before its hello was read here
+    // (a member whose Weave said its ML-KEM key late and was handed the space's key, 3.12.2026: it asked once, into
+    // nothing, and never again).
+    const opened = [...new Set([...this.#pending, ...caughtUp])].filter((space) => shared.has(space));
     if (opened.length) this.#send({ t: 'open', spaces: opened });
     for (const space of opened) this.#started.delete(space);
     this.#pending = pending;

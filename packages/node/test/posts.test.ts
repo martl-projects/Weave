@@ -155,6 +155,8 @@ describe('memberships', () => {
     await lena.requestMembership({ tier: tier.id });
     sync(lena, martin);
     await martin.grantMembership({ tier: tier.id, who: 'Lena', months: 1 });
+    // The group's first key handed out hybrid (docs/post-quantum.md); after that nothing is left to do.
+    expect(await martin.reconcile()).toBe(1);
     const group = (await martin.spaces('group'))[0];
 
     // Two months later the grant has run out.

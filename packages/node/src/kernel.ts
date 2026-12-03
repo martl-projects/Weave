@@ -1,4 +1,4 @@
-import { type Access, type Board, type BoardRight, type BoardRule, type Did, EDGE_KINDS, type EdgeEvent, type Entry, type EventFields, type Inner, type Invite, type Issue, type Json, KEY_KINDS, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_BOARD_KEY, KIND_BOARD_SEALED, KIND_CARRY, KIND_GIFT, KIND_HISTORY, KIND_INVITE, KIND_JOIN, KIND_KMS, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_MAINTAINER, KIND_MANAGED, KIND_MEMBERSHIP_PENDING, KIND_MSG, KIND_REKEY, KIND_WIDGET, KIND_REMOVE, KIND_REPLY, KIND_ROSTER, KIND_SAVE, KIND_SEALED, KIND_SETTLE, KIND_SHRED, KIND_SPACE_CREATE, KIND_VISITORS, type Member, type Message, type Post, type Proposal, type Reaction, type Reply, SERVICE_PREFIX, type SaveMode, type Score, type Sealed, type SessionStamp, type SpaceKeys, type SpaceKind, type SpaceState, type Thread, type VisitorRule, WeaveError, type WeaveRecord, type WireItemV2, accessOf, b64u, boardKeyFor, boardName, boardOfEvents, boardOfInner, boardRulesOf, boardsOf, boxTo, canonicalIdV2, canonicalJson, canonicalKind, classOf, coauthorsOf, currentEpoch, epochsToShare, friendsOf, gift, innerHash, inviteRightsOf, isDid, isWellFormedV2, isWireItemV2, issuesOf, keyHolders, lifetimeOf, managersOf, mayDo, mayDoAt, mayUse, newBoardKey, open, openBoard, openBoardKey, openGift, openIn, openRekey, overBudget, parseBlobRef, parseScope, permits, postUrl, postsOf, proposalsOf, readersOf, recordOfV2, rekey, savesOf, scoresOf, seal, sealFor, sealForBoard, selfKey, shortPrefixes, socialGraph, spaceScope, spaceState, tooLong, verifyEventV2, visibleIn, visitorCounts, holdMessage, publicKeyFromDid, sign, verify, KIND_LENS_GUEST, openGuestNote, guestsOf, type GuestNote } from '@weave/core';
+import { type Access, type Board, type BoardRight, type BoardRule, type Did, EDGE_KINDS, type EdgeEvent, type Entry, type EventFields, type Inner, type Invite, type Issue, type Json, KEY_KINDS, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_BOARD_KEY, KIND_BOARD_SEALED, KIND_CARRY, KIND_GIFT, KIND_HISTORY, KIND_INVITE, KIND_JOIN, KIND_KMS, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_MAINTAINER, KIND_MANAGED, KIND_MEMBERSHIP_PENDING, KIND_MSG, KIND_REKEY, KIND_WIDGET, KIND_REMOVE, KIND_REPLY, KIND_ROSTER, KIND_SAVE, KIND_SEALED, KIND_SETTLE, KIND_SHRED, KIND_SPACE_CREATE, KIND_VISITORS, type Member, type Message, type Post, type Proposal, type Reaction, type Reply, SERVICE_PREFIX, type SaveMode, type Score, type Sealed, type SessionStamp, type SpaceKeys, type SpaceKind, type SpaceState, type Thread, type VisitorRule, WeaveError, type WeaveRecord, type WireItemV2, accessOf, b64u, boardKeyFor, boardName, boardOfEvents, boardOfInner, boardRulesOf, boardsOf, boxTo, canonicalIdV2, canonicalJson, canonicalKind, classOf, coauthorsOf, currentEpoch, epochsToShare, friendsOf, gift, innerHash, inviteRightsOf, isDid, isWellFormedV2, isWireItemV2, issuesOf, keyHolders, lifetimeOf, managersOf, mayDo, mayDoAt, mayUse, newBoardKey, open, openBoard, openBoardKey, openGift, openIn, openRekey, overBudget, parseBlobRef, parseScope, permits, postUrl, postsOf, proposalsOf, readersOf, recordOfV2, rekey, savesOf, scoresOf, seal, sealFor, sealForBoard, selfKey, shortPrefixes, socialGraph, spaceScope, spaceState, tooLong, verifyEventV2, visibleIn, visitorCounts, holdMessage, publicKeyFromDid, sign, verify, KIND_LENS_GUEST, openGuestNote, guestsOf, type GuestNote, boxHybrid, isHybridBox, kemKeyOf } from '@weave/core';
 import type { HeldSpace, PeerIdentity, SpaceAccess, SwarmNode } from '@weave/net';
 import { type Actor, type Admission, type BoardInfo, type FeedItem, type HomeSource, type IssueInfo, type MessageInfo, PROJECT_STATUSES, type PostInfo, type ProjectPage, type ProjectStatus, type ProposalInfo, type ReactionInfo, type ReplyInfo, type SpaceInfo, type SpaceRef, type ThreadInfo } from './backend.ts';
 import type { People } from './people.ts';
@@ -382,6 +382,26 @@ export class Kernel {
     this.core.managed.afterRekey(space, epoch, key);
   }
 
+  /**
+   * Post-quantum (docs/post-quantum.md): a space whose newest key wasn't handed out hybrid gets a new one, at once,
+   * from a node that may rotate it and has said its own ML-KEM key. Its earlier keys went out sealed with X25519
+   * alone and sit in everyone's logs; what is written from here on is out of their reach. Members whose Weave hasn't
+   * said an ML-KEM key get no box and can't read what comes next until it has (handMissedKeys gives it to them then).
+   */
+  rotateForQuantum(space: StoredSpace, state: SpaceState, rekeys: ReturnType<Kernel['rekeysByScope']> = this.rekeysByScope()): number {
+    const me = this.node.identity.author;
+    if (space.kind === 'direct' || state.members.size < 2 || !mayDo(state, me, 'manage').ok || !kemKeyOf(this.core.encryptionKeyOf(me))) return 0;
+    // This node's key must be one that signs new keys (an always-on node's and an agent's often isn't): its person's computer does it.
+    const grant = this.node.replica.authority.grant(this.node.identity.did);
+    if (grant && !permits(grant.permissions, KIND_REKEY)) return 0;
+    const epoch = currentEpoch(space);
+    const made = (rekeys.get(spaceScope(space)) ?? []).filter((e) => (e.body as { epoch?: unknown } | null)?.epoch === epoch && mayDoAt(state, e, 'manage').ok);
+    const hybrid = made.length > 0 && made.every((e) => Object.values((e.body as { boxes?: Record<string, unknown> }).boxes ?? {}).every(isHybridBox));
+    if (hybrid) return 0;
+    this.rotateKey(space);
+    return 1;
+  }
+
   /** Keys of the read-limited boards that these rights open, to hand over with an invite. */
   boardKeysFor(space: StoredSpace, rights: BoardRight[]): Record<string, Record<string, string>> | undefined {
     const out: Record<string, Record<string, string>> = {};
@@ -435,9 +455,13 @@ export class Kernel {
     const scope = spaceScope(space);
     // Who each epoch's key was boxed to, by rekeys that count.
     const boxed = new Map<number, Set<Did>>();
+    // When each epoch's key was first handed out: who was a member then was meant to get it.
+    const madeAt = new Map<number, string>();
     for (const e of rekeys.get(scope) ?? []) {
       const body = e.body as { epoch?: unknown; boxes?: Record<string, unknown> } | null;
       if (!Number.isSafeInteger(body?.epoch) || !mayDoAt(state, e, 'manage').ok) continue;
+      const first = madeAt.get(body!.epoch as number);
+      if (!first || e.time < first) madeAt.set(body!.epoch as number, e.time);
       const to = boxed.get(body!.epoch as number) ?? new Set<Did>();
       for (const did of Object.keys(body?.boxes ?? {})) to.add(did as Did);
       boxed.set(body!.epoch as number, to);
@@ -460,11 +484,17 @@ export class Kernel {
       const to = boxed.get(epoch) ?? new Set<Did>();
       const missing = [...state.members.values()]
         .filter((m) => m.did !== this.node.identity.author && !to.has(m.did))
-        .filter((m) => opened || (m.invite !== undefined && invitedAt.has(m.invite) && epoch > invitedAt.get(m.invite)!))
+        // A member from before the key was made who got no box: their Weave hadn't said its ML-KEM key then
+        // (keys go out hybrid only, docs/post-quantum.md). They get it now that it has.
+        .filter((m) => opened || (m.invite !== undefined && invitedAt.has(m.invite) && epoch > invitedAt.get(m.invite)!) || (madeAt.has(epoch) && m.since < madeAt.get(epoch)!))
         .map((m) => m.did);
       if (!missing.length) continue;
       const boxes: Record<string, Json> = {};
-      for (const did of missing) boxes[did] = boxTo(this.core.encryptionKeyOf(did), { space: space.id, epoch, key }) as unknown as Json;
+      for (const did of missing) {
+        const box = boxHybrid(this.core.encryptionKeyOf(did), { space: space.id, epoch, key });
+        if (box) boxes[did] = box as unknown as Json;
+      }
+      if (!Object.keys(boxes).length) continue;
       this.node.replica.write(this.node.identity, { kind: KIND_REKEY, scope, body: { epoch, boxes } });
       handed++;
     }

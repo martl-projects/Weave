@@ -28,6 +28,8 @@ import {
   openRekey,
   Replica,
   rekey,
+  announceKem,
+  learnKem,
   seal,
   sealFor,
   socialGraph,
@@ -166,6 +168,8 @@ describe('spaces', () => {
     const bobsKeys: SpaceKeys = structuredClone(space);
 
     post(founder, { kind: KIND_REMOVE, body: { member: bob.did } });
+    // A space's key goes out hybrid only: to those who said their ML-KEM key (docs/post-quantum.md).
+    for (const who of [founder, bob, carol]) learnKem(announceKem(who.keys));
     const { fields, epoch, key } = rekey(space, [founder.did, carol.did]);
     const rekeyEvent = replica.append(founder, fields);
     space.keys[String(epoch)] = key;

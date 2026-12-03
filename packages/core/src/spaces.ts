@@ -2,7 +2,7 @@ import { classOf, innerHash } from './eventsV2.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { KIND_SEALED } from './authority.ts';
 import { b64u, canonicalJson, utf8, type Json } from './bytes.ts';
-import { boxTo, open, openBox, pairKey, randomBytes, seal, type Box, type Sealed } from './crypto.ts';
+import { boxTo, open, openBox, pairKey, randomBytes, seal, type Box, type Sealed, boxHybrid } from './crypto.ts';
 import type { EventFields, SigningIdentity } from './events.ts';
 import type { EventView } from './records.ts';
 import { generateKeyPair, isDid, sign, verify, type Did, type KeyPair } from './keys.ts';
@@ -350,11 +350,19 @@ export interface Recipient {
 export type EncryptionKeyOf = (person: Did) => Did;
 const sameKey: EncryptionKeyOf = (person) => person;
 
+/**
+ * A new key for a space, boxed to its members: hybrid, so only to those whose ML-KEM key is known (docs/post-quantum.md).
+ * A member who hasn't said one yet (an older Weave) gets no box, and reads what comes next once they did and someone
+ * who manages the space handed them the key.
+ */
 export function rekey(space: SpaceKeys, members: Did[], encryptionKeyOf: EncryptionKeyOf = sameKey): { fields: EventFields; epoch: number; key: string } {
   const epoch = currentEpoch(space) + 1;
   const key = b64u.encode(randomBytes(32));
   const boxes: Record<string, Box> = {};
-  for (const member of members) boxes[member] = boxTo(encryptionKeyOf(member), { space: space.id, epoch, key });
+  for (const member of members) {
+    const box = boxHybrid(encryptionKeyOf(member), { space: space.id, epoch, key });
+    if (box) boxes[member] = box;
+  }
   return { fields: { kind: KIND_REKEY, scope: spaceScope(space), body: { epoch, boxes } }, epoch, key };
 }
 

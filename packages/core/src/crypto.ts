@@ -2,8 +2,9 @@ import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import { randomBytes } from '@noble/ciphers/utils.js';
 import { ed25519, x25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import { b64u, canonicalJson, utf8, type Json } from './bytes.ts';
-import { publicKeyFromDid, type Did } from './keys.ts';
+import { didFromPublicKey, isDid, publicKeyFromDid, sign, verify, type Did } from './keys.ts';
 import type { Preopened } from './preopen.ts';
 
 export { randomBytes };
@@ -85,29 +86,125 @@ export interface Box {
   epk: string;
   nonce: string;
   ct: string;
+  /**
+   * Also `v`: 2 for a hybrid box (docs/post-quantum.md), absent for X25519 alone as before 3.12.2026; and with 2,
+   * `kct`: the ML-KEM-768 ciphertext for the recipient's KEM key.
+   */
   [key: string]: Json;
 }
 
+/*
+ * Post-quantum, step 1 (docs/post-quantum.md): what is sealed to an identity sits in replicated logs, and X25519 alone
+ * falls to whoever keeps those logs until a quantum computer (or better cryptanalysis) breaks it. A box is hybrid
+ * where the recipient has an ML-KEM-768 key: its key comes from the X25519 secret and the ML-KEM secret together, so
+ * it holds while either does.
+ *
+ * A KEM key belongs to an Ed25519 key and is made from that key's seed, so every device that holds the one has the
+ * other, with nothing more to keep or hand on. Breaking the curve yields the scalar, not the seed: the KEM key
+ * doesn't fall with it. Its public half is said in the open, signed by the Ed25519 key (KemAnnouncement).
+ */
+
+/** A public event in which someone says the ML-KEM key of one of their encryption keys (its body: a KemAnnouncement). */
+export const KIND_KEM = 'weave.kem';
+
+/** An ML-KEM-768 public key is this long; its ciphertext is 1088 bytes, the shared secret 32. */
+export const KEM_PUBLIC_BYTES = 1184;
+
+const kemKeysMade = new Map<string, { publicKey: Uint8Array; secretKey: Uint8Array }>();
+
+/** The ML-KEM-768 key pair of an Ed25519 key, from its seed (`secretKey`): the same wherever that key is held. */
+export function kemKeys(secretKey: Uint8Array): { publicKey: Uint8Array; secretKey: Uint8Array } {
+  const id = b64u.encode(sha256(concat(utf8('weave/kem-id/v1'), secretKey)));
+  let keys = kemKeysMade.get(id);
+  if (!keys) {
+    const seed = concat(sha256(concat(utf8('weave/kem-seed/v1/d'), secretKey)), sha256(concat(utf8('weave/kem-seed/v1/z'), secretKey)));
+    kemKeysMade.set(id, (keys = ml_kem768.keygen(seed)));
+  }
+  return keys;
+}
+
+/** An Ed25519 key saying which ML-KEM key is its own: `sig` is its signature over "weave/kem/v1" and the KEM key. */
+export interface KemAnnouncement {
+  key: Did;
+  kem: string;
+  sig: string;
+  [key: string]: Json;
+}
+
+const kemMessage = (kem: Uint8Array): Uint8Array => concat(utf8('weave/kem/v1'), kem);
+
+/** What a key's holder publishes so that others seal to it hybrid. */
+export function announceKem(keys: { publicKey: Uint8Array; secretKey: Uint8Array }): KemAnnouncement {
+  const kem = kemKeys(keys.secretKey).publicKey;
+  return { key: didFromPublicKey(keys.publicKey), kem: b64u.encode(kem), sig: b64u.encode(sign(kemMessage(kem), keys.secretKey)) };
+}
+
+/** KEM keys known here, by the Ed25519 key each belongs to: public, checked, the same for every node in this process. */
+const kemKnown = new Map<Did, Uint8Array>();
+
+/** Take a key's announcement if it is what it says; from then on boxes to that key are hybrid. A key's first word stands. */
+export function learnKem(announcement: unknown): boolean {
+  const a = announcement as Partial<KemAnnouncement> | null;
+  if (!a || !isDid(a.key) || typeof a.kem !== 'string' || typeof a.sig !== 'string') return false;
+  try {
+    const kem = b64u.decode(a.kem);
+    if (kem.length !== KEM_PUBLIC_BYTES || !verify(b64u.decode(a.sig), kemMessage(kem), publicKeyFromDid(a.key))) return false;
+    if (!kemKnown.has(a.key)) kemKnown.set(a.key, kem);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The ML-KEM key announced for an Ed25519 key, if one is known here. */
+export const kemKeyOf = (key: Did): Uint8Array | undefined => kemKnown.get(key);
+
 /**
  * Encrypt to one identity: an ephemeral X25519 key agreed with the recipient's
- * Ed25519 key converted to X25519. Used to hand out new group keys.
+ * Ed25519 key converted to X25519, and, where the recipient's ML-KEM key is known
+ * (or given), a secret encapsulated to that as well. Used to hand out new group keys.
+ * `kem: false` seals as before, for a recipient known to read nothing else.
  */
-export function boxTo(recipient: Did, value: Json): Box {
+export function boxTo(recipient: Did, value: Json, options: { kem?: Uint8Array | false } = {}): Box {
   const recipientX = ed25519.utils.toMontgomery(publicKeyFromDid(recipient));
   const ephemeral = x25519.keygen();
-  const key = boxKey(x25519.getSharedSecret(ephemeral.secretKey, recipientX), ephemeral.publicKey, recipientX);
-  return { epk: b64u.encode(ephemeral.publicKey), ...seal(key, value, 'weave/box/v1') };
+  const shared = x25519.getSharedSecret(ephemeral.secretKey, recipientX);
+  const kem = options.kem === false ? undefined : (options.kem ?? kemKnown.get(recipient));
+  if (!kem) return { epk: b64u.encode(ephemeral.publicKey), ...seal(boxKey(shared, ephemeral.publicKey, recipientX), value, 'weave/box/v1') };
+  const { cipherText, sharedSecret: quantumSafe } = ml_kem768.encapsulate(kem);
+  const key = boxKey2(shared, quantumSafe, ephemeral.publicKey, recipientX, kem, cipherText);
+  return { v: 2, epk: b64u.encode(ephemeral.publicKey), kct: b64u.encode(cipherText), ...seal(key, value, 'weave/box/v2') };
 }
+
+/**
+ * A box to a key only if it can be hybrid: undefined while the key's ML-KEM key isn't known here. For a space's keys,
+ * which no longer go out sealed with X25519 alone (docs/post-quantum.md): one such box in a replicated log gives the
+ * key to whoever breaks the curve, however the others were sealed.
+ */
+export const boxHybrid = (recipient: Did, value: Json): Box | undefined => (kemKnown.has(recipient) ? boxTo(recipient, value) : undefined);
+
+/** Is this a hybrid box (as far as it says)? */
+export const isHybridBox = (box: unknown): boolean => !!box && typeof box === 'object' && (box as { v?: unknown }).v === 2 && typeof (box as { kct?: unknown }).kct === 'string';
 
 export function openBox(secretKey: Uint8Array, publicKey: Uint8Array, box: Box): Json {
   const myX = ed25519.utils.toMontgomery(publicKey);
   const epk = b64u.decode(box.epk);
-  const key = boxKey(x25519.getSharedSecret(ed25519.utils.toMontgomerySecret(secretKey), epk), epk, myX);
-  return open(key, box, 'weave/box/v1');
+  const shared = x25519.getSharedSecret(ed25519.utils.toMontgomerySecret(secretKey), epk);
+  // A box says which it is; one that says 2 is never opened as 1 (no way back to the curve alone).
+  if (box.v === undefined && box.kct === undefined) return open(boxKey(shared, epk, myX), box as Sealed, 'weave/box/v1');
+  if (box.v !== 2 || typeof box.kct !== 'string') throw new Error('a box of a kind this Weave does not know');
+  const mine = kemKeys(secretKey);
+  const cipherText = b64u.decode(box.kct);
+  const key = boxKey2(shared, ml_kem768.decapsulate(cipherText, mine.secretKey), epk, myX, mine.publicKey, cipherText);
+  return open(key, box as Sealed, 'weave/box/v2');
 }
 
 const boxKey = (shared: Uint8Array, epk: Uint8Array, recipientX: Uint8Array): Uint8Array =>
   sha256(concat(utf8('weave/box-key/v1'), shared, epk, recipientX));
+
+/** v2: both secrets, and everything the two sides saw (the X25519 keys, the KEM key by its hash, the KEM ciphertext). */
+const boxKey2 = (shared: Uint8Array, quantumSafe: Uint8Array, epk: Uint8Array, recipientX: Uint8Array, kem: Uint8Array, cipherText: Uint8Array): Uint8Array =>
+  sha256(concat(utf8('weave/box-key/v2'), shared, quantumSafe, epk, recipientX, sha256(kem), sha256(cipherText)));
 
 /**
  * A key two identities share without ever exchanging it: each side combines its

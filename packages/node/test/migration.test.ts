@@ -79,7 +79,8 @@ describe('moving a home to v0.4', () => {
     // Everything the device and the agent signed is v2 now, but the farewell to v0.3.
     expect(mine.filter((r) => r.v === 1).map((r) => r.kind)).toEqual(['weave.sealed']);
     expect(mine.filter((r) => r.v === 2).length).toBeGreaterThan(5);
-    expect(martin.replica.store.number2(device)).toBe(martin.replica.store.head(device)!.seq - 1);
+    // After the farewell (v1, the device's last number in its log) it says its ML-KEM key, as v2 (docs/post-quantum.md).
+    expect(martin.replica.store.number2(device)).toBe(martin.replica.store.head(device)!.seq + 1);
 
     // A v0.3 peer gets the farewell in the project's chat (v0.4 doesn't show it: it's for v0.3).
     const farewell = martin.replica.store.head(device)!;

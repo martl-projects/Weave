@@ -1,4 +1,7 @@
 import {
+  announceKem,
+  KIND_KEM,
+  learnKem,
   mayDo,
   mayDoAt,
   b64u,
@@ -1067,12 +1070,15 @@ export class WeaveNode implements Backend {
     // Pick up keys handed to us — new epochs and whole spaces — now and whenever they arrive.
     const isKeys = (e: WeaveRecord) => canonicalKind(e.kind) === KIND_REKEY || e.kind === KIND_GIFT;
     mark('generations');
+    // Whose encryption keys have an ML-KEM key beside them: what is sealed to those is hybrid from here on (docs/post-quantum.md).
+    for (const said of this.replica.events((e) => e.kind === KIND_KEM)) learnKem(said.body);
     const keyEvents = this.replica.events(isKeys);
     mark('reading key events');
     for (const event of keyEvents) this.#kernel.takeKeys(event);
     mark(`taking ${keyEvents.length} key events, of that ${Math.round(this.#kernel.giftChecks.ms)} ms in ${this.#kernel.giftChecks.n} checks of gifted keys and ${Math.round(this.#kernel.decodes.ms)} ms decoding everything ${this.#kernel.decodes.n}×`);
     this.replica.admit = this.#holding.admit;
     this.replica.onAppend((event) => {
+      if (event.kind === KIND_KEM) learnKem(event.body);
       if (event.kind === KIND_GENERATION && event.author === this.identity.author) this.#companies.seeGeneration(event);
       // When it arrived: where a notice period must not depend on the date its author claims (#seenAt).
       if (event.kind === KIND_SEALED || canonicalKind(event.kind) === KIND_REKEY) this.#arrivals.set(event.id, new Date(this.clock()).toISOString());
@@ -1118,6 +1124,7 @@ export class WeaveNode implements Backend {
       node.#migrate();
       migrated = performance.now();
       node.#moveToProtocol3();
+      node.announceKem();
     }
     const done = performance.now();
     if (done - began >= 2000)
@@ -1147,7 +1154,7 @@ export class WeaveNode implements Backend {
    * next root) and this device's key; after that, only the device key is on disk.
    * `writeVersion: 1` writes as v0.3 did, for tests that need an older home.
    */
-  static create(name: string, dir?: string, options: { writeVersion?: 1 | 2; org?: Did; words?: string } = {}): { node: WeaveNode; words: string } {
+  static create(name: string, dir?: string, options: { writeVersion?: 1 | 2; org?: Did; words?: string; kem?: false } = {}): { node: WeaveNode; words: string } {
     const home = resolveHome(dir);
     if (loadIdentity(home)) throw new Error(`an identity already exists in ${home.dir}`);
     const managed = machinePolicy();
@@ -1165,6 +1172,8 @@ export class WeaveNode implements Backend {
     node.replica.append(person, inception(recoveryRoot(words, 1).did, enc.did, options.org));
     node.replica.append(person, delegation(device.did, 'device', ['*'], deviceName()));
     node.replica.write(node.identity, { kind: KIND_PROFILE, body: { name } });
+    // `kem: false`: as a Weave from before post-quantum, which says no ML-KEM key (for tests of who gets a space's key).
+    if (options.kem !== false) node.announceKem();
     return { node, words };
   }
 
@@ -1685,6 +1694,27 @@ export class WeaveNode implements Backend {
     // Reopen the rooms we host that are still open (their keys come from our own secret).
     for (const { room } of this.#website.allRooms()) if (room.open && this.#website.hostedHere(room)) await this.#live.host(room).catch(() => {});
     await this.#remote.start().catch((error: Error) => console.error(`weave: phones can't connect: ${error.message}`));
+    this.announceKem();
+  }
+
+  /**
+   * Say the ML-KEM key of each of our encryption keys, once (docs/post-quantum.md): from then on others seal to us
+   * hybrid, X25519 and ML-KEM-768 together. A node that says so opens such boxes; one from before never says it, and
+   * goes on getting boxes it can open.
+   */
+  announceKem(): void {
+    // Not a standby (it signs nothing), and not a home that writes as v0.3 did (tests of older homes).
+    // Nor a device its person hasn't vouched for yet (an account being made: it says so once it has).
+    if (this.config.standby || this.replica.writeVersion === 1 || (this.identity.did !== this.identity.author && !this.replica.authority.grant(this.identity.did))) return;
+    try {
+      const said = new Set(this.replica.events((e) => e.kind === KIND_KEM && e.author === this.identity.author).map((e) => (e.body as { key?: unknown } | null)?.key));
+      for (const key of this.#encryption) {
+        if (said.has(key.did)) continue;
+        this.replica.write(this.identity, { kind: KIND_KEM, scope: 'public', body: announceKem(key.keys) });
+      }
+    } catch (error) {
+      console.error(`weave: the post-quantum key wasn't announced: ${(error as Error).message}`);
+    }
   }
 
   async goOffline(): Promise<void> {
@@ -2520,6 +2550,11 @@ export class WeaveNode implements Backend {
     mark('invites');
     for (const space of [...this.#spaces.values()]) changed += this.#kernel.rotateAfterLeaving(space, this.#kernel.state(space));
     mark('keys after leaving');
+    {
+      const before = this.#kernel.rekeysByScope();
+      for (const space of [...this.#spaces.values()]) changed += this.#kernel.rotateForQuantum(space, this.#kernel.state(space), before);
+    }
+    mark('hybrid keys');
     const rekeys = this.#kernel.rekeysByScope();
     for (const space of [...this.#spaces.values()]) changed += this.#kernel.handMissedKeys(space, this.#kernel.state(space), rekeys);
     mark('missed keys');
