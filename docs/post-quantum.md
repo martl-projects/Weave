@@ -84,6 +84,11 @@ martl, 3.12.2026: migrate at once, latecomers get no box.
   missed (`handMissedKeys`: who was a member when a key was made was meant to get it). What they wrote meanwhile
   arrives then. Until someone who holds the key and may hand it on is running, they wait.
 - What was written before stays as it is: it was sealed with keys that are already out.
+- **A notice first.** Right before a space's first hybrid key, the node that makes it writes a message there under the
+  key so far, in German and English, if anyone in the space hasn't said an ML-KEM key: the space is sealed against
+  quantum computers from now on, and a Weave before 0.42 has to be updated to go on reading and being read. A peer
+  behind in the space gets that message with the keys it can't open, and nothing else of the space. A Weave that
+  knows hybrid keys doesn't show it.
 - **Keys handed over in other ways are hybrid only too** (4.12.2026; Weave has few members yet, so the strict cut
   over machinery for older ones). A space's keys given to someone let in (`gift`: through a group, a knock answered,
   a membership, a company's sign-in group, a release channel's maintainers) go only to a Weave that said its ML-KEM

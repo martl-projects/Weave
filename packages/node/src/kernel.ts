@@ -388,7 +388,7 @@ export class Kernel {
    * alone and sit in everyone's logs; what is written from here on is out of their reach. Members whose Weave hasn't
    * said an ML-KEM key get no box and can't read what comes next until it has (handMissedKeys gives it to them then).
    */
-  rotateForQuantum(space: StoredSpace, state: SpaceState, rekeys: ReturnType<Kernel['rekeysByScope']> = this.rekeysByScope()): number {
+  rotateForQuantum(space: StoredSpace, state: SpaceState, rekeys: ReturnType<Kernel['rekeysByScope']> = this.rekeysByScope(), before?: () => void): number {
     const me = this.node.identity.author;
     if (space.kind === 'direct' || state.members.size < 2 || !mayDo(state, me, 'manage').ok || !kemKeyOf(this.core.encryptionKeyOf(me))) return 0;
     // This node's key must be one that signs new keys (an always-on node's and an agent's often isn't): its person's computer does it.
@@ -398,6 +398,8 @@ export class Kernel {
     const made = (rekeys.get(spaceScope(space)) ?? []).filter((e) => (e.body as { epoch?: unknown } | null)?.epoch === epoch && mayDoAt(state, e, 'manage').ok);
     const hybrid = made.length > 0 && made.every((e) => Object.values((e.body as { boxes?: Record<string, unknown> }).boxes ?? {}).every(isHybridBox));
     if (hybrid) return 0;
+    // What is said under the key so far, for those who won't read the next (the node's notice to a Weave from before).
+    before?.();
     this.rotateKey(space);
     return 1;
   }
@@ -1558,6 +1560,9 @@ export class Kernel {
     }
     // The farewell a node leaves for v0.3 peers when it moves to v0.4: not for v0.4 eyes.
     if (decoded.inner.kind === KIND_MSG && (decoded.inner.body as { moved?: unknown } | null)?.moved !== undefined) return undefined;
+    // The same for the notice a node leaves in a space before it hands out the space's first hybrid key: it is for a
+    // Weave from before, which shows it as a message; one that reads this line needs no telling.
+    if (decoded.inner.kind === KIND_MSG && (decoded.inner.body as { quantum?: unknown } | null)?.quantum !== undefined) return undefined;
     return decoded;
   }
 

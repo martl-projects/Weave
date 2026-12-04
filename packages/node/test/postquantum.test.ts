@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { canonicalKind, isHybridBox, KIND_KEM, KIND_REKEY } from '@weave/core';
 import { duplexPair, PeerSession2 } from '@weave/net';
@@ -94,6 +96,37 @@ describe("a space's keys, post-quantum", () => {
       expect(handouts(martl).every((h) => h.hybrid)).toBe(true);
     } finally {
       links.forEach((l) => l.close());
+    }
+  });
+
+  it('leaves a notice under the key so far, which someone on a Weave from before still gets after the new key is out', async () => {
+    const [martl, late] = [person('martl2'), before('late')];
+    await martl.createGroup('Late');
+    await late.joinSpace(await martl.invite('Late'));
+    const first = link(martl, late);
+    await settle();
+    expect((await martl.members('Late')).map((m) => m.name).sort()).toEqual(['late', 'martl2']);
+    first.close();
+
+    // The new key is made while they aren't connected.
+    expect(await martl.reconcile()).toBeGreaterThan(0);
+    const notice = (JSON.parse(readFileSync(join(martl.home.dir, 'quantum-notices.json'), 'utf8')) as { notices: Record<string, string> }).notices;
+    const id = Object.values(notice)[0];
+    expect(id).toBeTruthy();
+    await martl.say({ space: 'Late', text: 'under the new key' });
+    // A Weave that knows hybrid keys doesn't show the notice.
+    expect((await martl.messages('Late')).map((m) => m.text)).toEqual(['under the new key']);
+
+    const again = link(martl, late);
+    try {
+      await settle();
+      // Behind in the space now, it gets the notice (sealed with the key it holds) and nothing else of it.
+      expect(late.replica.record2(id)).toBeDefined();
+      expect(late.replica.events((e) => e.scope.startsWith('group:') && e.author === martl.identity.author).some((e) => e.id !== id && e.time > late.replica.record2(id)!.time && e.kind === 'weave.sealed')).toBe(false);
+      // Written once.
+      expect(await martl.reconcile()).toBe(0);
+    } finally {
+      again.close();
     }
   });
 });

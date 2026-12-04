@@ -2552,7 +2552,10 @@ export class WeaveNode implements Backend {
     mark('keys after leaving');
     {
       const before = this.#kernel.rekeysByScope();
-      for (const space of [...this.#spaces.values()]) changed += this.#kernel.rotateForQuantum(space, this.#kernel.state(space), before);
+      for (const space of [...this.#spaces.values()]) {
+        const state = this.#kernel.state(space);
+        changed += this.#kernel.rotateForQuantum(space, state, before, () => this.#sayQuantum(space, state));
+      }
     }
     mark('hybrid keys');
     const rekeys = this.#kernel.rekeysByScope();
@@ -3013,9 +3016,43 @@ export class WeaveNode implements Backend {
     if (!locked) writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), farewells }, null, 2) + '\n');
   }
 
-  /** This node's farewells to peers on protocol 2, as wire items, for the sessions. */
+  /** The notices this node wrote before handing out a space's first hybrid key, by space: their ids, kept in the home. */
+  #quantumNotices?: Record<string, string>;
+
+  #noticeIds(): Record<string, string> {
+    if (this.#quantumNotices) return this.#quantumNotices;
+    try {
+      this.#quantumNotices = (JSON.parse(readFileSync(joinPath(this.home.dir, 'quantum-notices.json'), 'utf8')) as { notices?: Record<string, string> }).notices ?? {};
+    } catch {
+      this.#quantumNotices = {};
+    }
+    return this.#quantumNotices;
+  }
+
+  /**
+   * Before a space's first hybrid key (docs/post-quantum.md): a message in it, under the key so far, for the members
+   * whose Weave hasn't said an ML-KEM key. They get no box for the next key, read nothing new there and aren't read,
+   * until they update: this is the last thing they are told, and a peer that is behind in the space gets it with
+   * the keys it can't open (SpaceAccess.farewells). A Weave that knows hybrid keys doesn't show it. Once per space;
+   * none where everyone has said their key.
+   */
+  #sayQuantum(space: StoredSpace, state: SpaceState): void {
+    const notices = this.#noticeIds();
+    if (notices[space.id] || ![...state.members.keys()].some((did) => !this.#kernel.takesKeys(did))) return;
+    const text =
+      'Dieser Raum ist ab jetzt quantensicher verschlüsselt. Mit einem Weave vor 0.42 liest du hier nichts Neues mehr und wirst nicht gelesen: bitte aktualisiere Weave (die App bietet das Update an; im Browser die Seite neu laden).\n\n' +
+      "This space is now sealed against quantum computers. A Weave from before 0.42 reads nothing new here and isn't read: please update Weave (the app offers the update; in a browser, reload the page).";
+    try {
+      notices[space.id] = this.replica.write(this.identity, sealFor(this.#managed.cipher(space), { kind: KIND_MSG, body: { text, quantum: 1 } })).id;
+      writeFileSync(joinPath(this.home.dir, 'quantum-notices.json'), JSON.stringify({ notices }, null, 2) + '\n');
+    } catch (error) {
+      console.error(`weave: no notice in ${space.name} before its new key: ${(error as Error).message}`);
+    }
+  }
+
+  /** This node's farewells to peers on protocol 2, and its notices to members whose Weave is from before hybrid keys, as wire items, for the sessions. */
   #farewells(): WireItemV2[] {
-    return Object.values(this.#farewellIds ?? {}).flatMap((id) => {
+    return [...Object.values(this.#farewellIds ?? {}), ...Object.values(this.#noticeIds())].flatMap((id) => {
       const record = this.replica.record2(id);
       return record && isWireItemV2(record.wire) ? [record.wire] : [];
     });

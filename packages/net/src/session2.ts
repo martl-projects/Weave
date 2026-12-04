@@ -937,6 +937,10 @@ export class PeerSession2 implements FilePeer {
       if (this.#behind.has(space)) continue;
       this.#sendKeys(space);
       this.#askChains(space);
+      // And what this node left there for those who can't follow (its notice before a key they get no box for):
+      // sealed with a key they hold, and the one thing of the space a peer behind in it is given.
+      const notices = (this.#access.farewells?.() ?? []).filter((item) => item.e.space === space);
+      if (notices.length) this.#sendItems(notices);
     }
     // Behind until now, and showing the current key at last (it took the key we sent, or one handed to it since).
     const caughtUp = [...this.#behind].filter((space) => shared.has(space));
