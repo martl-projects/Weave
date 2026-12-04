@@ -284,4 +284,48 @@ describe('copies from before keepers were taken out', { timeout: 120_000 }, () =
     expect((await kofi.dropKept()).forOthers).toBe(0);
     expect(bytes(kofi)).toBe(0);
   });
+
+  it('asks a keeper once per connection, not at every hello, and reads the log once for many keepers', async () => {
+    // 4.12.2026: every change to one's own spaces (a new, empty group) says hello to every peer again, and each hello
+    // asked every keeper again, reading the whole log once per kept space: a desktop with many friends was held for
+    // 6 to 25 seconds, its views stopped as too slow.
+    const made = withWords('Martin');
+    const keepers = ['Kofi', 'Ada', 'Noah'].map((n) => person(n));
+    await befriend([made.node, ...keepers]);
+    const chat = await made.node.openChat('Kofi');
+    await made.node.say({ space: chat.id, text: 'kept before' });
+    const martin = await keptBefore(made.node, made.words, keepers);
+    const keptSpaces = new Set(martin.replica.events((r) => !!r.scope && r.scope !== 'public').map((r) => r.scope)).size;
+    expect(keptSpaces).toBeGreaterThan(1);
+
+    let reads = 0;
+    const events = martin.replica.events.bind(martin.replica);
+    martin.replica.events = (filter) => (reads++, events(filter));
+    const asked = new Map(keepers.map((k) => [k, 0]));
+    for (const k of keepers) {
+      const tags = k.replica.store.keepTags.bind(k.replica.store);
+      k.replica.store.keepTags = (id: string) => (asked.set(k, asked.get(k)! + 1), tags(id));
+    }
+    const sessions = keepers.map((k) => {
+      const [sa, sb] = duplexPair();
+      const mine = new PeerSession2(martin.replica, sa, { access: martin.sessionAccess() });
+      const theirs = new PeerSession2(k.replica, sb, { access: k.sessionAccess() });
+      return { mine, close: () => (mine.close(), theirs.close()) };
+    });
+    await settle();
+    const first = [...asked.values()];
+    for (const n of first) expect(n).toBeGreaterThan(0);
+    // All three keepers were asked from one reading of the log (it was one per kept space per keeper, at least).
+    expect(reads).toBeLessThan(keptSpaces * keepers.length);
+    const readsBefore = reads;
+
+    // Five more hellos each, sharing the same spaces (what a new group of one's own sets off): nobody is asked again.
+    for (let i = 0; i < 5; i++) for (const s of sessions) s.mine.announce();
+    await settle();
+    expect([...asked.values()]).toEqual(first);
+    expect(reads - readsBefore).toBeLessThanOrEqual(1);
+    for (const s of sessions) s.close();
+    // The copies still came back as before: what Kofi holds is known.
+    expect((await entry(martin, keepers[0]))!.holds!.items).toBeGreaterThan(0);
+  });
 });

@@ -209,6 +209,8 @@ const MAX_FRAME = 4 * 1024 * 1024;
 const BULK_PRESSURE = 1024 * 1024;
 /** How many stream ids a keeper reads of one `keeping?`. */
 const MAX_KEEP_IDS = 256;
+/** A set of shared spaces as one string, to tell whether it changed. */
+const sharedKey = (shared: ReadonlySet<string>): string => [...shared].sort().join(',');
 const BATCH = 256;
 const MAX_IDS = 10_000;
 /** How far back a space's content is compared on connect. */
@@ -317,6 +319,12 @@ export class PeerSession2 implements FilePeer {
   #keepHeld = new Map<string, number>();
   /** As a keeper: we answered a `keeping?` on this connection. */
   #keepAnswered = false;
+  /**
+   * The shared spaces our last `keeping?` was asked for. A hello that shares the same spaces asks nothing again: every
+   * change to our own spaces (a new, empty group, say) says hello to every peer, and asking each again read the whole
+   * log once per kept space (4.12.2026: a desktop with many friends held for 6 to 25 s, its views stopped as too slow).
+   */
+  #keepAskedFor?: string;
   /** What the peer is known to hold: v1 heads, and v2 events by canonical id (`<id>+body` with the body). */
   #peerHeads = new Map<string, number>();
   #peerHas = new Set<string>();
@@ -973,11 +981,13 @@ export class PeerSession2 implements FilePeer {
     }
     // A space the peer left starts again if it comes back.
     for (const space of this.#started.keys()) if (!shared.has(space)) this.#started.delete(space);
-    this.#askKeeping();
+    // Asked once for what this connection shares, and again only when that changes (or when due: #askKeepingSoon).
+    if (this.#keepAskedFor !== sharedKey(shared)) this.#askKeeping();
   }
 
   /** Ask the peer what it still holds of our streams (it answers only for those it holds). */
   #askKeeping(): void {
+    this.#keepAskedFor = sharedKey(this.#shared);
     const streams = this.#access.keep?.streams(this.#shared) ?? [];
     // A keeper reads so many ids per question: asked in parts, the streams with something in them first.
     const ids = [...streams.filter((s) => s.tags.length), ...streams.filter((s) => !s.tags.length)].map((s) => s.id);

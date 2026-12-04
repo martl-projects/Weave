@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { join as joinPath } from 'node:path';
-import { type Did, type EventV2, type Json, type WeaveRecord, isWireItemV2, keepStreamId, keepTag, keepWrapKey, parseScope, rank, rekey, spaceScope, unwrapFromKeeper } from '@weave/core';
+import { type Did, type EventV2, type Json, isWireItemV2, keepStreamId, keepTag, keepWrapKey, parseScope, rank, rekey, spaceScope, unwrapFromKeeper } from '@weave/core';
 import { type KeepAccess } from '@weave/net';
 import { type KeeperFriend, type KeepersInfo, type PostInfo } from './backend.ts';
 import { CARRIED_STATE, DAY_MS, KIND_NODE_INDEX, RECENT_HOLD_MS, SELF_SCOPE } from './shared.ts';
@@ -28,6 +28,8 @@ interface KeptState {
 }
 
 const KEEP_READ_MS = 30 * 24 * 3600 * 1000;
+/** How long the keep tags read for peers' questions stand at most (#keepTagsOf). */
+const KEEP_TAGS_MS = 60_000;
 
 const SHARE_HOLDERS = 3;
 
@@ -244,10 +246,28 @@ export class Holding {
     return holds ? holds.items > 0 : this.#keeping.before.includes(did);
   }
 
-  /** A space's events as keepers got them, by tag. */
-  #keepItems(scope: string): Map<string, WeaveRecord> {
-    const key = keepWrapKey(this.core.selfSecret(), scope);
-    return new Map(this.node.replica.events((r) => r.scope === scope).map((r) => [keepTag(key, r.id), r]));
+  /**
+   * The tags of every kept space's events as keepers got them, by space: read in one pass over the log and kept a
+   * while. Each was read on its own before, the whole log once per kept space, at every peer's hello and again at its
+   * answer: a desktop with many friends was held for seconds on end (4.12.2026). A new event of a kept space lets go of
+   * it at once (onAppend); anything else that changes what counts (a body that leaves, a key revoked) within KEEP_TAGS_MS.
+   */
+  #keepTags?: { at: number; scopes: Map<string, Set<string>> };
+  #keepTagsWatch?: () => void;
+
+  #keepTagsOf(scope: string): Set<string> {
+    const fresh = (cache: { at: number; scopes: Map<string, Set<string>> } | undefined) => !!cache && this.node.clock() - cache.at < KEEP_TAGS_MS && cache.scopes.has(scope);
+    if (!fresh(this.#keepTags)) {
+      const scopes = new Set([...this.#keptScopes(), scope]);
+      const tags = new Map([...scopes].map((s) => [s, new Set<string>()]));
+      const keys = new Map([...scopes].map((s) => [s, keepWrapKey(this.core.selfSecret(), s)]));
+      for (const r of this.node.replica.events((r) => scopes.has(r.scope))) tags.get(r.scope)!.add(keepTag(keys.get(r.scope)!, r.id));
+      this.#keepTags = { at: this.node.clock(), scopes: tags };
+      this.#keepTagsWatch ??= this.node.replica.onAppend((r) => {
+        if (this.#keepTags?.scopes.has(r.scope)) this.#keepTags = undefined;
+      });
+    }
+    return this.#keepTags!.scopes.get(scope)!;
   }
 
   /**
@@ -281,7 +301,7 @@ export class Holding {
       if (!ask) return [];
       // `drop`: our person decided that what this one holds goes. Otherwise they're only asked, and what they hold
       // stays where it is: nothing is let go without a decision.
-      return this.#keptScopes().map((scope) => ({ id: keepStreamId(this.core.selfSecret(), scope, peer), tags: [...this.#keepItems(scope).keys()], drop: told }));
+      return this.#keptScopes().map((scope) => ({ id: keepStreamId(this.core.selfSecret(), scope, peer), tags: [...this.#keepTagsOf(scope)], drop: told }));
     },
     take: (id, items) => {
       const found = this.#streamScope(id);
