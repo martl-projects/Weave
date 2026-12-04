@@ -215,6 +215,7 @@ export class Membership {
     if (input.accept && reader) this.node.letGuestIn(space.id, event.author, true);
     else if (input.accept) {
       const member = event.author;
+      this.core.kernel.needsKeysFor(member);
       this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(space), { kind: KIND_ADMIT, body: { member, invite } }));
       const boardKeys = this.core.kernel.boardKeysFor(space, rights);
       this.node.replica.write(this.node.identity, gift({ ...this.core.kernel.keysForNewcomers(space), ...(boardKeys ? { boards: boardKeys } : {}) } as typeof space, [member], spaceScope(this.core.kernel.direct(member)), this.core.kernel.entryPoint(), this.core.encryptionKeyOf));

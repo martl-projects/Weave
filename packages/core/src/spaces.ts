@@ -383,11 +383,15 @@ export function openRekey(event: EventView, me: Recipient): { epoch: number; key
 /**
  * Hand a space's keys to newly admitted people. Posted in a space they already
  * share with the giver (the group they came through, or their direct chat),
- * boxed so only they can open it.
+ * boxed so only they can open it: hybrid, so only for those whose ML-KEM key is known (docs/post-quantum.md). Whoever
+ * lets someone in looks first (a node's `takesKeys`), and waits with it while their Weave hasn't said one.
  */
 export function gift(space: SpaceKeys, recipients: Did[], scope: string, entry: Invite['entry'], encryptionKeyOf: EncryptionKeyOf = sameKey): EventFields {
   const boxes: Record<string, Box> = {};
-  for (const did of recipients) boxes[did] = boxTo(encryptionKeyOf(did), { space: space as unknown as Json, entry: entry as unknown as Json });
+  for (const did of recipients) {
+    const box = boxHybrid(encryptionKeyOf(did), { space: space as unknown as Json, entry: entry as unknown as Json });
+    if (box) boxes[did] = box;
+  }
   return { kind: KIND_GIFT, scope, body: { space: space.id, boxes } };
 }
 

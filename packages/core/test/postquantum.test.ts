@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { describe, expect, it } from 'vitest';
-import { announceKem, b64u, boxTo, createIdentity, didFromPublicKey, KEM_PUBLIC_BYTES, kemKeyOf, kemKeys, learnKem, openBox, type Box } from '../src/index.ts';
+import { announceKem, b64u, boardKeyFor, boxTo, createIdentity, didFromPublicKey, gift, isHybridBox, KEM_PUBLIC_BYTES, kemKeyOf, kemKeys, learnKem, newSpace, openBox, rekey, weakBoardKeys, type Box, type Entry } from '../src/index.ts';
 
 /*
  * Post-quantum, step 1 (docs/post-quantum.md): a box to someone whose ML-KEM-768 key is known is hybrid. Its key
@@ -73,5 +73,25 @@ describe('hybrid boxes', () => {
     expect(b64u.encode(sha256(kemKeys(seed).publicKey))).toBe(vector.kemHash);
     expect(announceKem({ publicKey, secretKey: seed }).sig).toBe(vector.sig);
     expect(openBox(seed, publicKey, vector.box)).toEqual({ hello: 'weave' });
+  });
+
+  it("hands a space's keys out hybrid only: a new key, a gift and a board's key give no box to a key that said no ML-KEM key", () => {
+    const [ready, old] = [createIdentity(), createIdentity()];
+    learnKem(announceKem(ready.keys));
+    const space = newSpace('project', 'Race', ready.did);
+    const same = (did: typeof ready.did) => did;
+    const boxesOf = (body: unknown) => (body as { boxes: Record<string, Box> }).boxes;
+
+    const rotated = boxesOf(rekey(space, [ready.did, old.did]).fields.body);
+    expect(Object.keys(rotated)).toEqual([ready.did]);
+    expect(isHybridBox(rotated[ready.did])).toBe(true);
+    expect(Object.keys(boxesOf(gift(space, [ready.did, old.did], 'group:g', { topics: [], bootstrap: [] }).body))).toEqual([ready.did]);
+    const board = boardKeyFor(space, 'plans', 0, 'k', [ready.did, old.did], same);
+    expect(Object.keys(boxesOf(board.body))).toEqual([ready.did]);
+
+    // A board's key that went out before, in a box sealed with X25519 alone, is known as such: it gets a new one.
+    const before = { kind: board.kind, body: { board: 'plans', epoch: 0, boxes: { [old.did]: boxTo(old.did, { key: 'k' }) } } } as unknown as Entry;
+    expect(weakBoardKeys([before]).get('plans')).toEqual(new Set([0]));
+    expect(weakBoardKeys([{ kind: board.kind, body: board.body } as unknown as Entry]).size).toBe(0);
   });
 });

@@ -189,6 +189,8 @@ describe('spaces', () => {
     const replica = new Replica();
     const giver = createIdentity();
     const entry = { topics: [giver.did], bootstrap: [] };
+    // A space's keys are handed only to someone whose ML-KEM key is known (docs/post-quantum.md).
+    learnKem(announceKem(noah.keys));
     const event = replica.append(giver, gift(space, [noah.did], 'group:g1', entry));
     expect(JSON.stringify(event)).not.toContain(space.secret);
     expect(openGift(event, noah)).toEqual({ space, entry });

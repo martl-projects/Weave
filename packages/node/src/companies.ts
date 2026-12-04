@@ -14,7 +14,7 @@ import { machinePolicy } from './machine.ts';
 import { invitationMail, mailServer, sendMail } from './mail.ts';
 import { type ScimDirectory, type ScimRequest, type ScimResponse, emptyDirectory, findPerson, groupsOf, hashToken, newScimToken, scimHandle, startScimServer, tokenMatches } from './scim.ts';
 import { browserSignIn, claimsOf, delegatedToken, openInBrowser, refreshSignIn, signInNonce } from './signin.ts';
-import { mayDo } from '@weave/core';
+import { kemKeyOf, mayDo } from '@weave/core';
 import { type StoredSpace } from './spacestore.ts';
 import { KIND_THEME } from './theme.ts';
 import { type Keystore, keystoresHere, moveHomeKey, readSecretJson, vaultOf, writeSecretJson } from './vault.ts';
@@ -606,7 +606,8 @@ export class Companies {
           for (const m of org.maps) if (m.space === space.id && a.groups.includes(m.group) && want.get(did) !== 'maintainer') want.set(did, m.role);
         }
         for (const chat of org.chats) if (chat.space === space.id) for (const did of chat.people) if (vouched.has(did) && !want.has(did)) want.set(did, 'member');
-        const newcomers = [...want.keys()].filter((did) => !state.members.has(did));
+        // Only those whose Weave can be handed keys (docs/post-quantum.md); the others at a later round.
+        const newcomers = [...want.keys()].filter((did) => !state.members.has(did) && !!kemKeyOf(this.core.encryptionKeyOf(did)));
         if (newcomers.length) {
           for (const member of newcomers) this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(space), { kind: KIND_ADMIT, body: { member, via: group.id } }));
           this.node.replica.write(this.node.identity, gift(this.core.keysForNewcomers(space), newcomers, spaceScope(group), this.core.entryPoint(), this.core.encryptionKeyOf));

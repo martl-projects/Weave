@@ -3030,6 +3030,7 @@
     "daemon.join.already": "You are already in {space}.",
     "daemon.join.own.link": "That's your own link.",
     "daemon.request.ambiguous": "That id is ambiguous: use more characters.",
+    "daemon.needs.update": "{name} needs a newer Weave first: keys are handed only to a Weave that says its post-quantum key (0.42 or later).",
     "daemon.request.none": "No such request (maybe already answered).",
     "daemon.rules.nobody": "{space} doesn't let {what, select, services {services} other {agents}} act in it: its maintainers decide that.",
     "daemon.rules.not.approved": "{what} isn't approved in {space}: those who manage it can approve it.",

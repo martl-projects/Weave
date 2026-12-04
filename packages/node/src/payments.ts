@@ -1,5 +1,6 @@
 import { rmSync } from 'node:fs';
 import { join as joinPath } from 'node:path';
+import { kemKeyOf, WeaveError as NeedsUpdate } from '@weave/core';
 import { labelsOf, BADGE_LIMIT_MAX, BADGE_NOTE_MAX, type Badge, type BadgeSeries, type Did, type GumroadLink, type Json, KIND_BADGE, KIND_BADGE_NOTE, KIND_BADGE_SERIES, KIND_BADGE_TRANSFER, KIND_LABEL, KIND_MEMBERSHIP, KIND_MEMBERSHIP_HANDLED, KIND_MEMBERSHIP_LICENSE, KIND_MEMBERSHIP_PENDING, KIND_MEMBERSHIP_REQUEST, KIND_REMOVE, KIND_SAFE_PROPOSAL, KIND_SAFE_RETIRED, KIND_SAFE_SIGNATURE, KIND_SHOW, KIND_TICKET, KIND_TICKET_RECORD, KIND_TICKET_REQUEST, KIND_TIER, KIND_TREASURY, KIND_TREASURY_SPLIT, KIND_WALLET, KIND_WALLET_CHECKED, MULTI_SEND_CALL_ONLY, type OnchainPrice, type PaymentCheck, SAFE_CALLS, SPLIT_PRESETS, type Show, type Split, TEST_USDC, TRANSFER_TOPIC, TREASURY_CHAIN, type Tier, WEAVE_FOUNDATION_PROJECT, asEthSign, b64u, badgeNoteHash, badgesOf, boxTo, checksumAddress, contractWalletCheck, contractWalletLinks, contractWalletSaysYes, erc20BalanceOf, erc20Transfer, execTransactionData, formatUnits, gift, grantUntil, isAddress, isDid, isTxHash, labelTarget, mayDo, membershipRequest, multiSendData, open, openBox, openMembershipRequest, openTicket, openTicketRequest, parseBadgeLimit, parseBlobRef, parseGumroadLink, parseLabelTarget, parseOnchainPrice, parseSafeTx, parseShares, parseShowSplit, payouts, randomBytes, rekey, retiredOf, rotation, safeAddress, safeBatch, safeDeployment, safeProposalsOf, safeSigner, safeTxTypedData, sealFor, showOpen, showSaltNonce, showsOf, spaceScope, splitAllocations, splitDeployedCall, splitDeployment, splitOf, splitRecipients, splitSalt, ticketFor, ticketRequest, tiersOf, treasuriesOf, treasurySaltNonce, treasuryThreshold, verifyWalletProof, walletHistoryOf, walletMessage, walletsOf } from '@weave/core';
 import { type BadgeInfo, type BadgeSeriesInfo, type Found, type GumroadInfo, type LabelInfo, type MembershipRequestInfo, type PaymentRequestInfo, type SafeProposalInfo, type ShowInfo, type ShowSettlement, type SplitContractInfo, type SplitInfo, type TicketInfo, type TierInfo, type TreasuryInfo, type WalletInfo } from './backend.ts';
 import { saveConfig } from './config.ts';
@@ -203,6 +204,11 @@ export class Payments {
     if (member === this.node.identity.author) throw new Error("you're in your own tier already");
     const state = this.core.state(group);
     const current = state.members.get(member);
+    // Someone new gets the tier's keys with it: only a Weave that can be handed them.
+    if (!current && !kemKeyOf(this.core.encryptionKeyOf(member))) {
+      const name = this.node.nameOf(member) ?? member.slice(0, 16);
+      throw new NeedsUpdate('daemon.needs.update', { name }, `${name} needs a newer Weave first: keys are handed only to a Weave that says its post-quantum key (0.42 or later)`);
+    }
     const until = grantUntil(new Date(), months, current?.until);
     this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(group), { kind: KIND_MEMBERSHIP, body: { member, until } }));
     // New (or returning) members get the tier's keys, posted where their node will look for them.
@@ -276,6 +282,8 @@ export class Payments {
     let granted = 0;
     for (const request of await this.membershipRequests()) {
       if (!auto.has(request.tier.id)) continue;
+      // Not yet for a Weave that can't be handed keys: asked again at the next round.
+      if (!kemKeyOf(this.core.encryptionKeyOf(request.did))) continue;
       await this.grantMembership({ tier: request.tier.id, who: request.did, months: FREE_TIER_MONTHS });
       granted++;
     }
@@ -313,6 +321,8 @@ export class Payments {
       this.#licenseChecks.set(request.id, check);
       if (!check.ok) continue;
       this.#recordLicense(tier.id, request.did, key, check);
+      // Not yet for a Weave that can't be handed keys: asked again at the next round.
+      if (!kemKeyOf(this.core.encryptionKeyOf(request.did))) continue;
       await this.grantMembership({ tier: tier.id, who: request.did, months: 1 });
       granted++;
     }
@@ -388,6 +398,8 @@ export class Payments {
       this.#paymentChecks.set(request.id, check);
       if (!check.ok || !check.months) continue;
       this.#recordLicense(tier.id, request.did, ONCHAIN_RECORD + tx, { ok: true });
+      // Not yet for a Weave that can't be handed keys: asked again at the next round.
+      if (!kemKeyOf(this.core.encryptionKeyOf(request.did))) continue;
       await this.grantMembership({ tier: tier.id, who: request.did, months: check.months });
       granted++;
     }

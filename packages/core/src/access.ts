@@ -1,5 +1,5 @@
 import { b64u, type Json } from './bytes.ts';
-import { boxTo, open, openBox, randomBytes, seal, type Box, type Sealed } from './crypto.ts';
+import { boxTo, open, openBox, randomBytes, seal, type Box, type Sealed, boxHybrid, isHybridBox } from './crypto.ts';
 import type { Entry } from './collab.ts';
 import { isDid, type Did } from './keys.ts';
 import { KIND_BOARD_SEALED } from './posts.ts';
@@ -201,10 +201,13 @@ export function openBoard(space: Pick<SpaceKeys, 'id'>, inner: Inner, keys: Reco
 
 export const newBoardKey = (): string => b64u.encode(randomBytes(32));
 
-/** A board key boxed to people (to put inside the project, sealed). */
+/** A board key boxed to people (to put inside the project, sealed): hybrid, so only to those whose ML-KEM key is known. */
 export function boardKeyFor(space: Pick<SpaceKeys, 'id'>, board: string, epoch: number, key: string, recipients: Did[], encryptionKeyOf: EncryptionKeyOf): Inner {
   const boxes: Record<string, Box> = {};
-  for (const did of recipients) boxes[did] = boxTo(encryptionKeyOf(did), { space: space.id, board, epoch, key });
+  for (const did of recipients) {
+    const box = boxHybrid(encryptionKeyOf(did), { space: space.id, board, epoch, key });
+    if (box) boxes[did] = box;
+  }
   return { kind: KIND_BOARD_KEY, body: { board, epoch, boxes: boxes as unknown as Json } };
 }
 
@@ -222,6 +225,23 @@ export function openBoardKey(space: Pick<SpaceKeys, 'id'>, inner: Inner, me: Rec
 }
 
 /** Who holds a box for each epoch of each board, from the key events. */
+/** The epochs of each board's keys that went out, to anyone, in a box sealed with X25519 alone (before hybrid boxes). */
+export function weakBoardKeys(entries: Entry[]): Map<string, Set<number>> {
+  const out = new Map<string, Set<number>>();
+  for (const e of entries) {
+    if (e.kind !== KIND_BOARD_KEY) continue;
+    const board = field(e.body, 'board');
+    const epoch = field(e.body, 'epoch');
+    const boxes = field(e.body, 'boxes');
+    if (typeof board !== 'string' || !Number.isSafeInteger(epoch) || !boxes || typeof boxes !== 'object') continue;
+    if (Object.values(boxes).every(isHybridBox)) continue;
+    const weak = out.get(board) ?? new Set<number>();
+    weak.add(epoch as number);
+    out.set(board, weak);
+  }
+  return out;
+}
+
 export function keyHolders(entries: Entry[]): Map<string, Map<number, Set<Did>>> {
   const out = new Map<string, Map<number, Set<Did>>>();
   for (const e of entries) {

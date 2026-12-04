@@ -3030,6 +3030,7 @@
     "daemon.join.already": "Du bist schon in {space}.",
     "daemon.join.own.link": "Das ist dein eigener Link.",
     "daemon.request.ambiguous": "Diese Id ist nicht eindeutig: nimm mehr Zeichen.",
+    "daemon.needs.update": "{name} braucht zuerst ein neueres Weave: Schlüssel gehen nur an ein Weave, das seinen Post-Quantum-Schlüssel gesagt hat (ab 0.42).",
     "daemon.request.none": "Keine solche Anfrage (vielleicht schon beantwortet).",
     "daemon.rules.nobody": "{space} lässt keine {what, select, services {Services} other {Agenten}} handeln: das entscheiden seine Maintainer.",
     "daemon.rules.not.approved": "{what} ist in {space} nicht freigegeben: die, die es verwalten, können das tun.",

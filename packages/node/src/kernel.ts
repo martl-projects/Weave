@@ -1,4 +1,4 @@
-import { type Access, type Board, type BoardRight, type BoardRule, type Did, EDGE_KINDS, type EdgeEvent, type Entry, type EventFields, type Inner, type Invite, type Issue, type Json, KEY_KINDS, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_BOARD_KEY, KIND_BOARD_SEALED, KIND_CARRY, KIND_GIFT, KIND_HISTORY, KIND_INVITE, KIND_JOIN, KIND_KMS, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_MAINTAINER, KIND_MANAGED, KIND_MEMBERSHIP_PENDING, KIND_MSG, KIND_REKEY, KIND_WIDGET, KIND_REMOVE, KIND_REPLY, KIND_ROSTER, KIND_SAVE, KIND_SEALED, KIND_SETTLE, KIND_SHRED, KIND_SPACE_CREATE, KIND_VISITORS, type Member, type Message, type Post, type Proposal, type Reaction, type Reply, SERVICE_PREFIX, type SaveMode, type Score, type Sealed, type SessionStamp, type SpaceKeys, type SpaceKind, type SpaceState, type Thread, type VisitorRule, WeaveError, type WeaveRecord, type WireItemV2, accessOf, b64u, boardKeyFor, boardName, boardOfEvents, boardOfInner, boardRulesOf, boardsOf, boxTo, canonicalIdV2, canonicalJson, canonicalKind, classOf, coauthorsOf, currentEpoch, epochsToShare, friendsOf, gift, innerHash, inviteRightsOf, isDid, isWellFormedV2, isWireItemV2, issuesOf, keyHolders, lifetimeOf, managersOf, mayDo, mayDoAt, mayUse, newBoardKey, open, openBoard, openBoardKey, openGift, openIn, openRekey, overBudget, parseBlobRef, parseScope, permits, postUrl, postsOf, proposalsOf, readersOf, recordOfV2, rekey, savesOf, scoresOf, seal, sealFor, sealForBoard, selfKey, shortPrefixes, socialGraph, spaceScope, spaceState, tooLong, verifyEventV2, visibleIn, visitorCounts, holdMessage, publicKeyFromDid, sign, verify, KIND_LENS_GUEST, openGuestNote, guestsOf, type GuestNote, boxHybrid, isHybridBox, kemKeyOf } from '@weave/core';
+import { type Access, type Board, type BoardRight, type BoardRule, type Did, EDGE_KINDS, type EdgeEvent, type Entry, type EventFields, type Inner, type Invite, type Issue, type Json, KEY_KINDS, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_BOARD_KEY, KIND_BOARD_SEALED, KIND_CARRY, KIND_GIFT, KIND_HISTORY, KIND_INVITE, KIND_JOIN, KIND_KMS, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_MAINTAINER, KIND_MANAGED, KIND_MEMBERSHIP_PENDING, KIND_MSG, KIND_REKEY, KIND_WIDGET, KIND_REMOVE, KIND_REPLY, KIND_ROSTER, KIND_SAVE, KIND_SEALED, KIND_SETTLE, KIND_SHRED, KIND_SPACE_CREATE, KIND_VISITORS, type Member, type Message, type Post, type Proposal, type Reaction, type Reply, SERVICE_PREFIX, type SaveMode, type Score, type Sealed, type SessionStamp, type SpaceKeys, type SpaceKind, type SpaceState, type Thread, type VisitorRule, WeaveError, type WeaveRecord, type WireItemV2, accessOf, b64u, boardKeyFor, boardName, boardOfEvents, boardOfInner, boardRulesOf, boardsOf, boxTo, canonicalIdV2, canonicalJson, canonicalKind, classOf, coauthorsOf, currentEpoch, epochsToShare, friendsOf, gift, innerHash, inviteRightsOf, isDid, isWellFormedV2, isWireItemV2, issuesOf, keyHolders, lifetimeOf, managersOf, mayDo, mayDoAt, mayUse, newBoardKey, open, openBoard, openBoardKey, openGift, openIn, openRekey, overBudget, parseBlobRef, parseScope, permits, postUrl, postsOf, proposalsOf, readersOf, recordOfV2, rekey, savesOf, scoresOf, seal, sealFor, sealForBoard, selfKey, shortPrefixes, socialGraph, spaceScope, spaceState, tooLong, verifyEventV2, visibleIn, visitorCounts, holdMessage, publicKeyFromDid, sign, verify, KIND_LENS_GUEST, openGuestNote, guestsOf, type GuestNote, boxHybrid, isHybridBox, kemKeyOf, weakBoardKeys } from '@weave/core';
 import type { HeldSpace, PeerIdentity, SpaceAccess, SwarmNode } from '@weave/net';
 import { type Actor, type Admission, type BoardInfo, type FeedItem, type HomeSource, type IssueInfo, type MessageInfo, PROJECT_STATUSES, type PostInfo, type ProjectPage, type ProjectStatus, type ProposalInfo, type ReactionInfo, type ReplyInfo, type SpaceInfo, type SpaceRef, type ThreadInfo } from './backend.ts';
 import type { People } from './people.ts';
@@ -923,13 +923,31 @@ export class Kernel {
     );
   }
 
-  /** Record admissions into a project and hand the newcomers its keys through the group they came by. */
-  admitAll(project: StoredSpace, group: StoredSpace, dids: Did[]): void {
-    if (!dids.length) return;
+  /**
+   * Can this person be handed a space's keys now? Keys go out hybrid only (docs/post-quantum.md): not while their Weave
+   * hasn't said its ML-KEM key (one from before 0.42). Whoever lets people in waits with it until then.
+   */
+  takesKeys(did: Did): boolean {
+    return !!kemKeyOf(this.core.encryptionKeyOf(did));
+  }
+
+  /** Refuse letting someone in by hand whose Weave can't be handed keys yet, saying why. */
+  needsKeysFor(did: Did): void {
+    if (this.takesKeys(did)) return;
+    const name = this.node.nameOf(did) ?? did.slice(0, 16);
+    throw new WeaveError('daemon.needs.update', { name }, `${name} needs a newer Weave first: keys are handed only to a Weave that says its post-quantum key (0.42 or later)`);
+  }
+
+  /** Record admissions into a project and hand the newcomers its keys through the group they came by. How many were let in. */
+  admitAll(project: StoredSpace, group: StoredSpace, all: Did[]): number {
+    // Those whose Weave can't be handed keys yet wait: looked at again at the next round.
+    const dids = all.filter((did) => this.takesKeys(did));
+    if (!dids.length) return 0;
     // Letting them in would need a new key we can't give: someone who manages the project does it.
-    if (!mayDo(this.state(project), this.node.identity.author, 'manage').ok && this.#needsFreshKey(project)) return;
+    if (!mayDo(this.state(project), this.node.identity.author, 'manage').ok && this.#needsFreshKey(project)) return 0;
     for (const member of dids) this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(project), { kind: KIND_ADMIT, body: { member, via: group.id } }));
     this.node.replica.write(this.node.identity, gift(this.keysForNewcomers(project), dids, spaceScope(group), this.entryPoint(), this.core.encryptionKeyOf));
+    return dids.length;
   }
 
   /** Joins to and departures from a project's invited groups that this node can see (it must be in the group). */
@@ -1880,9 +1898,11 @@ export class Kernel {
       }
     }
     const holders = keyHolders(entries);
+    const weak = weakBoardKeys(entries);
     for (const [board, rules] of access.rules) {
       if (!rules.read) continue;
-      const readers = readersOf(board, state, access);
+      // A board's key goes out hybrid only: to readers whose Weave said its ML-KEM key. The others get it when it has.
+      const readers = readersOf(board, state, access).filter((did) => this.takesKeys(did));
       const epochs = holders.get(board);
       const mine = project.boards?.[board] ?? {};
       const newKey = (epoch: number) => {
@@ -1898,8 +1918,10 @@ export class Kernel {
       }
       const latest = Math.max(...epochs.keys());
       if (!mine[String(latest)]) continue; // the newest key hasn't reached us yet
-      // Someone who may no longer read holds the current key: maintainers start a new one.
-      if (mayDo(state, me, 'curate').ok && [...epochs.get(latest)!].some((did) => !readers.includes(did))) newKey(latest + 1);
+      // Someone who may no longer read holds the current key: maintainers start a new one. And once for every board
+      // whose current key went out sealed with X25519 alone (docs/post-quantum.md).
+      const everyReader = readersOf(board, state, access);
+      if (mayDo(state, me, 'curate').ok && this.takesKeys(me) && ([...epochs.get(latest)!].some((did) => !everyReader.includes(did)) || weak.get(board)?.has(latest))) newKey(latest + 1);
       // Readers get every key we hold that they lack, older ones too, so they can read the board's history.
       for (const [epoch, holding] of epochs) {
         const key = mine[String(epoch)];

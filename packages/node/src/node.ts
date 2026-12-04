@@ -2608,8 +2608,7 @@ export class WeaveNode implements Backend {
         }
       }
       for (const [groupId, dids] of joins) {
-        this.#kernel.admitAll(project, this.#spaces.get(groupId)!, dids);
-        changed += dids.length;
+        changed += this.#kernel.admitAll(project, this.#spaces.get(groupId)!, dids);
       }
     }
     mark('boards and groups');

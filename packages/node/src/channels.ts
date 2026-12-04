@@ -136,7 +136,7 @@ export class Channels {
     let changed = 0;
     // The project's maintainers are the channel's.
     for (const did of pState.maintainers) {
-      if (did === this.#me || this.#kernel.state(channel).members.has(did)) continue;
+      if (did === this.#me || this.#kernel.state(channel).members.has(did) || !this.#kernel.takesKeys(did)) continue;
       this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(channel), { kind: KIND_ADMIT, body: { member: did } }));
       this.node.replica.write(this.node.identity, gift(this.#kernel.keysForNewcomers(channel) as never, [did], spaceScope(this.#kernel.direct(did)), this.#kernel.entryPoint(), this.core.encryptionKeyOf));
       changed++;

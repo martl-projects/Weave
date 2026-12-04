@@ -84,12 +84,15 @@ martl, 3.12.2026: migrate at once, latecomers get no box.
   missed (`handMissedKeys`: who was a member when a key was made was meant to get it). What they wrote meanwhile
   arrives then. Until someone who holds the key and may hand it on is running, they wait.
 - What was written before stays as it is: it was sealed with keys that are already out.
+- **Keys handed over in other ways are hybrid only too** (4.12.2026; Weave has few members yet, so the strict cut
+  over machinery for older ones). A space's keys given to someone let in (`gift`: through a group, a knock answered,
+  a membership, a company's sign-in group, a release channel's maintainers) go only to a Weave that said its ML-KEM
+  key. Letting in by itself waits and looks again at the next round; by hand (a knock, a membership) it says that
+  the person needs a newer Weave first. The keys of boards only some may read (`boardKeyFor`) likewise, and a board
+  whose current key went out sealed with X25519 alone gets a new one, once.
 
 ### Still to do in step 1
 
-- **Keys handed over in other ways:** a project's keys given to people admitted through a group (`gift`) and the keys
-  of boards only some may read (`boardKeyFor`) are hybrid where the recipient's ML-KEM key is known and X25519 alone
-  where it isn't. Such a gift to someone on an older Weave carries the space's keys, the new one included: to close.
 - **In the app:** nothing says yet that a space has moved, or who in it is waiting for an update.
 - **Other recipients.** Services, nodes, agents and push keys are sealed to by their own Ed25519 keys. The same
   derivation gives them a KEM key; each needs its announcement where its key is published (a service's profile, a

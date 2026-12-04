@@ -449,7 +449,7 @@ export {
   boardOfEvents,
   boardOfInner,
   isReadLimited,
-  keyHolders,
+  keyHolders, weakBoardKeys,
   KIND_BOARD_ACCESS,
   KIND_BOARD_KEY,
   KIND_ROSTER,
