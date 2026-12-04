@@ -17,7 +17,8 @@ import { decodeContact, Replica } from '@weave/core';
 import { SwarmNode, WIRE_VERSION, type HeldSpace } from '@weave/net';
 import { meetSecretOf, meetTopic } from '../../packages/node/src/shared.ts';
 
-const WAIT_MS = Number(process.env.DOOR_WAIT_MS ?? 90_000);
+// Usually a second or two; 40 s was seen with the door there all along (the DHT's first answer named no way to it).
+const WAIT_MS = Number(process.env.DOOR_WAIT_MS ?? 180_000);
 
 function linkFrom(arg: string | undefined): string {
   if (arg?.startsWith('weave:contact:')) return arg;
@@ -51,7 +52,8 @@ while (!found && Date.now() - began < WAIT_MS) {
   }
   if (!found) await new Promise((resolve) => setTimeout(resolve, 500));
 }
-await swarm.destroy().catch(() => {});
+// Leaving may wait on a connection still being tried (a door too busy to answer): not longer than a few seconds.
+await Promise.race([swarm.destroy().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 5000))]);
 
 if (found) {
   console.log(`${who}'s front door is there: ${found.key} let a newcomer in after ${Math.round(found.ms / 100) / 10} s and speaks protocol ${WIRE_VERSION}`);
