@@ -2,6 +2,13 @@
 
 Every release of Weave, newest first. Versions follow semantic versioning; while it is 0.x, any minor release may change the protocol.
 
+## v0.42.0 · 2026-12-04
+
+- Before a space's first hybrid key, a notice under the key so far for those whose Weave is from before
+- A space's keys given to someone let in, and a board's keys, go out hybrid only
+- Post-quantum, step 1: boxes are hybrid (X25519 and ML-KEM-768), and every space gets a new key handed out hybrid only
+- A v1 log goes whole only to whom all of it is for; the rest of what is theirs goes one event at a time
+
 ## v0.41.1 · 2026-12-03
 
 - A key's re-signed v1 log goes to nobody but its person's own devices, a node from before proofs included
