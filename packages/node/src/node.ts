@@ -1705,7 +1705,10 @@ export class WeaveNode implements Backend {
   announceKem(): void {
     // Not a standby (it signs nothing), and not a home that writes as v0.3 did (tests of older homes).
     // Nor a device its person hasn't vouched for yet (an account being made: it says so once it has).
-    if (this.config.standby || this.replica.writeVersion === 1 || (this.identity.did !== this.identity.author && !this.replica.authority.grant(this.identity.did))) return;
+    const grant = this.replica.authority.grant(this.identity.did);
+    if (this.config.standby || this.replica.writeVersion === 1 || (this.identity.did !== this.identity.author && !grant)) return;
+    // Nor a key that may not sign it (an always-on node's: rooms only): one of the person's computers says it.
+    if (grant && !permits(grant.permissions, KIND_KEM)) return;
     try {
       const said = new Set(this.replica.events((e) => e.kind === KIND_KEM && e.author === this.identity.author).map((e) => (e.body as { key?: unknown } | null)?.key));
       for (const key of this.#encryption) {
@@ -2540,6 +2543,8 @@ export class WeaveNode implements Backend {
     this.#content.prefetchBlobs();
     // Who holds which space for others follows its maintainers' setting (and our own choice): found there, or not.
     this.#applyServing();
+    // An always-on node keeps spaces and hosts rooms: it does nothing for its person that their computers do.
+    if (this.#isLinkedNode) return this.#nodeDuties();
     let changed = (await this.#payments.expireMemberships()) + (await this.#payments.grantAutomatic()) + (await this.#payments.checkContractWallets()) + (await this.#payments.grantPaid()) + (await this.#payments.grantTickets()) + (await this.#payments.renewPaid()) + (await this.#payments.sendQueuedRequests()) + this.#people.tellContacts() + (await this.#onboarding.collectHellos().catch(() => 0));
     mark('payments and contacts');
     for (const space of [...this.#spaces.values()]) changed += this.#kernel.settleEpochKeys(space);
@@ -2620,6 +2625,26 @@ export class WeaveNode implements Backend {
     mark('release channels');
     const took = performance.now() - began;
     if (took >= 2000) console.warn(`weave: duties took ${Math.round(took)} ms: ${spent.filter(([, ms]) => ms >= 100).sort((a, b) => b[1] - a[1]).map(([what, ms]) => `${what} ${Math.round(ms)} ms`).join(', ')}`);
+    return changed;
+  }
+
+  /**
+   * What an always-on node does at each round: what it keeps and lets go of, and what its person's computers handed
+   * it. Nothing that speaks for the person (telling contacts, granting, letting people in, new keys, closing
+   * proposals): its key signs rooms only, so readers would drop whatever else it wrote, and a routine that looks for
+   * its own words among what counts would write them again at every round (4.12.2026, sealedkind.ts).
+   */
+  async #nodeDuties(): Promise<number> {
+    let changed = 0;
+    for (const space of [...this.#spaces.values()]) changed += this.#kernel.settleEpochKeys(space);
+    changed += this.#retention.applyShreds();
+    changed += this.#retention.forget();
+    changed += this.#holding.release();
+    this.#holding.purgeKept();
+    for (const space of [...this.#spaces.values()]) if (this.#kernel.state(space).managed) await this.#managed.unlock(space);
+    this.#holding.recoverSpaces();
+    changed += await this.#services.takeHandovers();
+    changed += this.#nodeAgents.take();
     return changed;
   }
 

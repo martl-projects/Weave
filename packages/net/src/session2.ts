@@ -379,6 +379,11 @@ export class PeerSession2 implements FilePeer {
     return this.#shared;
   }
 
+  /** The peer is let in: it showed something we share, a space or a meeting point (always, where nobody is turned away). */
+  get admitted(): boolean {
+    return this.#admitted;
+  }
+
   /** Spaces the peer showed the key of but may not have yet. */
   get pending(): ReadonlySet<string> {
     return this.#pending;

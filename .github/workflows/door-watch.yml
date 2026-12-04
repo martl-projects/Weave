@@ -1,0 +1,26 @@
+# Whether martl's front door is there for a newcomer (apps/server/door-watch.ts): every day, from outside, with the
+# contact Weave ships (weave.bundle.json) and the newest main's protocol. A door that is down, off the network or left
+# on an older Weave by a release fails this run, and GitHub says so. It was on an older protocol for two weeks once
+# (23.11. to 4.12.2026) with its service running the whole time.
+name: Door watch
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Is the front door there?
+        run: node apps/server/door-watch.ts

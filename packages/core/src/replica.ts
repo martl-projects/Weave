@@ -1,4 +1,5 @@
-import { Authority, KEY_KINDS, KIND_DELEGATE, KIND_IDENTITY, KIND_ORG_FREEZE, KIND_REVOKE, KIND_ROTATE } from './authority.ts';
+import { Authority, KEY_KINDS, KIND_DELEGATE, KIND_IDENTITY, KIND_ORG_FREEZE, KIND_REVOKE, KIND_ROTATE, permits } from './authority.ts';
+import { sealedKind } from './sealedkind.ts';
 import { canonicalJson, type Json } from './bytes.ts';
 import { eventId, isWellFormedEvent, signEvent, verifyEventSignature, type EventFields, type SigningIdentity, type WeaveEvent } from './events.ts';
 import { bodyHash, bodyMatches, canonicalIdV2, classOf, eventIdV2, isWellFormedV2, isWireItemV2, signEventV2, verifyEventV2, type EventFieldsV2, type EventV2, type WireItemV2 } from './eventsV2.ts';
@@ -19,6 +20,15 @@ function restatesV1(v1: WeaveEvent, e: EventV2): boolean {
     return e.class === 'content' ? bodyHash(v1.body) === e.body : canonicalJson(v1.body) === canonicalJson((e as { body?: Json }).body ?? null);
   } catch {
     return false;
+  }
+}
+
+/** A key was asked to sign a kind it wasn't granted. */
+export class NotGranted extends Error {
+  readonly kind: string;
+  constructor(kind: string) {
+    super(`this key may not sign ${kind}`);
+    this.kind = kind;
   }
 }
 
@@ -318,6 +328,10 @@ export class Replica {
    */
   write(identity: SigningIdentity, fields: EventFields): WeaveRecord {
     this.writeGuard?.(fields);
+    // A sealed event of a kind this key wasn't granted: every reader would drop it, this node included (sealedkind.ts).
+    const inner = sealedKind(fields);
+    const grant = inner === undefined ? undefined : this.authority.grant(identity.did);
+    if (inner !== undefined && grant && !permits(grant.permissions, inner)) throw new NotGranted(inner);
     const root = !this.authority.grant(identity.did);
     if (this.writeVersion === 1 || root || fields.kind === KIND_IDENTITY || fields.kind === KIND_ROTATE) return recordOfV1(this.append(identity, fields));
     const { scope, ...rest } = fields;

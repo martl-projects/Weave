@@ -1,3 +1,4 @@
+import { sealedAs } from './sealedkind.ts';
 import { classOf, innerHash } from './eventsV2.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { KIND_SEALED } from './authority.ts';
@@ -313,10 +314,10 @@ export function sealFor(space: SpaceKeys, inner: Inner, options: { legacy?: true
   if (!newest) throw new Error(`the newest key of ${space.name} is locked: nothing can be written there until it unlocks`);
   const key = b64u.decode(newest);
   const scope = spaceScope(space);
-  if (options.legacy) return { kind: KIND_SEALED, scope, class: classOf(inner.kind), legacy: true, body: { epoch, ...seal(key, { kind: inner.kind, body: inner.body } as unknown as Json, context(space, epoch)) } };
+  if (options.legacy) return sealedAs({ kind: KIND_SEALED, scope, class: classOf(inner.kind), legacy: true, body: { epoch, ...seal(key, { kind: inner.kind, body: inner.body } as unknown as Json, context(space, epoch)) } }, inner.kind);
   // A secret salt sealed inside, and the salted hash signed outside: a carry can restate it checkably (see innerHash).
   const sealed = { kind: inner.kind, body: inner.body, salt: b64u.encode(randomBytes(16)) };
-  return { kind: KIND_SEALED, scope, class: classOf(inner.kind), ih: innerHash(sealed), body: { epoch, ...seal(key, sealed as unknown as Json, context(space, epoch)) } };
+  return sealedAs({ kind: KIND_SEALED, scope, class: classOf(inner.kind), ih: innerHash(sealed), body: { epoch, ...seal(key, sealed as unknown as Json, context(space, epoch)) } }, inner.kind);
 }
 
 /** Decrypt a sealed event of a space, or undefined if we lack the key or it doesn't decrypt. */

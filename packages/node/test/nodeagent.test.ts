@@ -59,6 +59,32 @@ async function setUp() {
   return { martl, martlDir, lena, box, boxDir };
 }
 
+describe('an always-on node at its rounds', () => {
+  it("writes nothing for its person: no word to contacts, no keys, however often it looks", async () => {
+    const { martl, lena, box } = await setUp();
+    // martl follows Lena, with her keys here: on a computer that makes "I follow you" in their direct chat, once.
+    await martl.reconcile();
+    sync(martl, box);
+    const signed = () => box.replica.events((e) => e.signer === box.identity.did).length;
+    const before = signed();
+    // The box's key signs rooms only. It used to tell Lena too, didn't count its own words, and told her again each round.
+    for (let round = 0; round < 3; round++) await box.reconcile();
+    expect(signed()).toBe(before);
+    expect(box.replica.events((e) => e.kind === 'weave.kem' && e.signer === box.identity.did)).toHaveLength(0);
+    void lena;
+  });
+
+  it("is refused a sealed event of a kind its key wasn't granted, before anything is written", async () => {
+    const { NotGranted, sealFor } = await import('@weave/core');
+    const { stored } = await import('./helpers/people.ts');
+    const { box } = await setUp();
+    const studio = stored(box, 'Studio');
+    const before = box.replica.events().length;
+    expect(() => box.replica.write(box.identity, sealFor(studio, { kind: 'weave.msg', body: { text: 'from the box' } }))).toThrow(NotGranted);
+    expect(box.replica.events().length).toBe(before);
+  });
+});
+
 describe('an agent on an always-on node', () => {
   it('is handed over sealed, signs there as "person · agent" within its rights, and goes when revoked', async () => {
     const { martl, martlDir, lena, box, boxDir } = await setUp();
