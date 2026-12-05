@@ -2,6 +2,11 @@
 
 Every release of Weave, newest first. Versions follow semantic versioning; while it is 0.x, any minor release may change the protocol.
 
+## v0.42.1 · 2026-12-05
+
+- A hello that shares nothing new asks no keeper again, and the keep tags of all kept spaces come from one reading of the log
+- An always-on node does nothing for its person at its rounds, no key signs a sealed event of a kind it wasn't granted, and a daily check that the front door is there
+
 ## v0.42.0 · 2026-12-04
 
 - Before a space's first hybrid key, a notice under the key so far for those whose Weave is from before
