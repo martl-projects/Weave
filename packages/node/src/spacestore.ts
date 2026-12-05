@@ -25,6 +25,8 @@ export interface StoredSpace extends SpaceKeys {
    * see. Nothing is written in it, it isn't listed among their places, and it isn't held for others.
    */
   reader?: true;
+  /** Which of a project's releases this device keeps ahead (releasekeep.ts); unset: not asked yet. Its own. */
+  keepReleases?: 'off' | 'latest' | 'all';
 }
 
 export function loadSpaces(home: Home): StoredSpace[] {

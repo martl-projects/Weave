@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'rea
 import { NoticeSwitch } from './notify.tsx';
 import type { MembershipRequestInfo, PermissionRequest, ReachInfo } from '@weave/node/client';
 import { PermissionCard } from './agents.tsx';
-import type { Actor, Admission, BoardInfo, CoauthorRequest, CommunityInfo, FeedItem, GranteeInfo, KnockInfo, LensGuestsInfo, MemberInfo, PostInfo, Profile, ProjectInfo, ProjectStatus, Social, SpaceInfo, Theme } from '@weave/node/client';
+import type { Actor, Admission, BoardInfo, CoauthorRequest, CommunityInfo, FeedItem, GranteeInfo, KnockInfo, LensGuestsInfo, MemberInfo, ReleaseKeepingInfo, PostInfo, Profile, ProjectInfo, ProjectStatus, Social, SpaceInfo, Theme } from '@weave/node/client';
 import { ChatView } from './chat.tsx';
 import { TEXT_LIMITS } from '@weave/core/limits';
 import { ImagePicker, RichEditor } from './editor.tsx';
@@ -641,6 +641,7 @@ export function ProjectHome({ project, members, meDid, meName, spaces, onInvite,
           </button>
         </span>
       </header>
+      <KeepReleasesAsk project={project} />
       <div className="project-split">
         {/* On a phone: the hero folded into a slim bar (icon, title, status, the banner behind them); a tap unfolds it. */}
         {!heroOpen && (
@@ -1090,6 +1091,7 @@ export function ProjectSettings({ project, spaces, members, meDid, tab: asked }:
           <SpacePhotoSettings space={project} members={members} canSet={info.maintainer} />
           <NewcomerHistory space={project} canSet={info.maintainer} />
           <WhoHolds space={project} canSet={info.maintainer} />
+          <ReleaseKeeping project={project} />
           {info.maintainer && <LensGuests project={project} />}
           <OnlyOnComputers space={project} />
           <VisitorsSettings space={project} canSet={info.maintainer} />
@@ -1234,6 +1236,62 @@ export function OnlyOnComputers({ space }: { space: SpaceInfo }) {
         <Info>{t('devicesonly.more')}</Info>
       </div>
       <p className="small muted">{t('devicesonly.what')}</p>
+    </fieldset>
+  );
+}
+
+// ---------------------------------------------------------------- releases kept ahead (releasekeep.ts)
+
+const megabytes = (bytes: number) => (bytes < 100_000 ? `${Math.max(1, Math.round(bytes / 1000))} KB` : `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`);
+
+/**
+ * A project's releases from Weave's own files, asked about once: members get them only from whoever is online with
+ * them, so keeping them here helps the others when the one who released them is off. Not on Weave Web or a phone.
+ */
+export function KeepReleasesAsk({ project }: { project: SpaceInfo }) {
+  const { t } = useTexts();
+  const { data } = useApi(() => (bridge.web ? Promise.resolve(null) : api<ReleaseKeepingInfo>('releaseKeeping', project.id)), [project.id]);
+  if (!data || data.keep || !data.releases.some((r) => !r.mine)) return null;
+  const latest = data.releases.find((r) => !r.mine)!;
+  const set = (keep: ReleaseKeepingInfo['keep']) => attempt(() => api('setReleaseKeeping', { project: project.id, keep }).then(bump), t(keep === 'off' ? 'keep.set.off' : 'keep.set.latest', { project: project.name }));
+  return (
+    <div className="notice keep-ask">
+      <span className="grow">{t('keep.ask', { project: project.name, n: data.releases.length, name: `${latest.name} ${latest.tag}`, size: megabytes(data.latestBytes) })}</span>
+      <AsyncButton onClick={() => set('latest')}>{t('keep.ask.yes')}</AsyncButton>
+      <AsyncButton onClick={() => set('off')}>{t('keep.ask.no')}</AsyncButton>
+    </div>
+  );
+}
+
+/** Which of a project's releases this device keeps ahead and hands on (to its storage node, too): its own choice. */
+export function ReleaseKeeping({ project }: { project: SpaceInfo }) {
+  const { t } = useTexts();
+  const { data } = useApi(() => (bridge.web ? Promise.resolve(null) : api<ReleaseKeepingInfo>('releaseKeeping', project.id)), [project.id]);
+  if (!data || !data.releases.length) return null;
+  const current = data.keep ?? 'off';
+  const set = (keep: NonNullable<ReleaseKeepingInfo['keep']>) => attempt(() => api('setReleaseKeeping', { project: project.id, keep }).then(bump), t(`keep.set.${keep}`, { project: project.name }));
+  const sizes = { off: '', latest: megabytes(data.latestBytes), all: megabytes(data.allBytes) };
+  return (
+    <fieldset>
+      <legend>{t('keep.legend')}</legend>
+      {(['off', 'latest', 'all'] as const).map((keep) => (
+        <div key={keep} className="field-row">
+          <input id={`keep-${project.id}-${keep}`} type="radio" name={`keep-${project.id}`} checked={current === keep} onChange={() => void set(keep)} />
+          <label htmlFor={`keep-${project.id}-${keep}`}>
+            <b>{t(`keep.${keep}`)}</b>
+            {sizes[keep] && <span className="small"> · {sizes[keep]}</span>}
+          </label>
+        </div>
+      ))}
+      <ul className="small">
+        {data.releases.map((r) => (
+          <li key={r.id}>
+            {r.name} {r.tag} · {megabytes(r.bytes)} · {t(r.here ? 'keep.here' : r.kept ? 'keep.coming' : 'keep.not.here')}
+            {r.mine && <span className="muted"> · {t('keep.mine')}</span>}
+          </li>
+        ))}
+      </ul>
+      <p className="small muted">{t(data.heldAt ? 'keep.held' : 'keep.why', { host: data.heldAt ? new URL(data.heldAt).host : '' })}</p>
     </fieldset>
   );
 }

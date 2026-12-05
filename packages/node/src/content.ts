@@ -62,6 +62,8 @@ export interface ContentCore {
   readonly spaces: Map<string, StoredSpace>;
   state(space: StoredSpace): SpaceState;
   readonly swarm: SwarmNode | undefined;
+  /** Ask for blobs: the peers, and the storage node this node's places are held at. */
+  wantBlobs(hashes: string[]): void;
   threadInfo(t: Thread): ThreadInfo;
   voters(project: StoredSpace): (proposal: Entry) => Set<Did>;
 }
@@ -553,7 +555,7 @@ export class Content {
   async blob(text: string): Promise<{ data: string; type: string }> {
     const ref = parseBlobRef(text);
     if (!ref) throw new Error('not a file reference (wblob:…)');
-    const stored = await this.node.blobs.fetch(ref.hash, (hashes) => this.core.swarm?.want(hashes));
+    const stored = await this.node.blobs.fetch(ref.hash, (hashes) => this.core.wantBlobs(hashes));
     const { bytes, type } = decryptBlob(stored, ref.key);
     return { data: Buffer.from(bytes).toString('base64'), type };
   }
@@ -578,7 +580,7 @@ export class Content {
       missing.push(ref.hash);
     }
     for (const hash of missing.slice(0, 64)) {
-      this.node.blobs.fetch(hash, (hashes) => this.core.swarm?.want(hashes), 120_000).catch(() => this.core.prefetched.delete(hash));
+      this.node.blobs.fetch(hash, (hashes) => this.core.wantBlobs(hashes), 120_000).catch(() => this.core.prefetched.delete(hash));
     }
   }
   // ---------------------------------------------------------------- chat

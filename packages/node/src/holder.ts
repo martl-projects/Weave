@@ -19,7 +19,12 @@ interface StoredHolder {
   storage: string;
   page: string;
   account: { did: Did; publicKey: string; secretKey: string };
+  /** Blobs handed to it (releases kept here, releasekeep.ts), by hash: each once. */
+  handed?: string[];
 }
+
+/** Blobs remembered as handed over: the oldest are forgotten past this (handed again once, if still kept). */
+const MAX_HANDED = 4000;
 
 /** What this needs of the node. */
 export interface HolderCore {
@@ -80,6 +85,40 @@ export class Holder {
   /** The session with the storage node, while there is one (counted with the node's peers). */
   get session(): PeerSession2 | undefined {
     return this.#session;
+  }
+
+  /**
+   * Ask the storage node for blobs, as the node asks its peers: it has them, or looks for them on the network (where
+   * it meets the accounts of whoever handed them over). A node that reaches nobody else still gets them this way.
+   */
+  want(hashes: string[]): void {
+    if (hashes.length) this.#session?.want(hashes);
+  }
+
+  /**
+   * Hand the storage node blobs to keep (a release's files this node keeps): it doesn't ask its own node for blobs,
+   * and can't know which are worth keeping (it reads nothing). Each once, while connected; the rest next time.
+   * Returns how many went.
+   */
+  hand(blobs: Array<{ hash: string; data: () => Uint8Array | undefined }>): number {
+    const record = this.#record();
+    const session = this.#session;
+    if (!record || !session) return 0;
+    const handed = new Set(record.handed ?? []);
+    let sent = 0;
+    for (const blob of blobs) {
+      if (handed.has(blob.hash)) continue;
+      const data = blob.data();
+      if (!data) continue;
+      session.pushBlob(blob.hash, data);
+      handed.add(blob.hash);
+      sent++;
+    }
+    if (sent) {
+      record.handed = [...handed].slice(-MAX_HANDED);
+      writeSecretJson(this.#core.home(), this.#file, record);
+    }
+    return sent;
   }
 
   /** Take an account at a storage node, with its invitation (or, where it takes anyone, "open"). One per node. */

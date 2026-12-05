@@ -107,7 +107,7 @@ export class Kernel {
   #boardKeysSeen = new Set<string>();
   /** A space's keys as shared with a newcomer: never the board keys (those go only to their readers). */
   keysOnly(space: StoredSpace): SpaceKeys {
-    const { entry: _entry, boards: _boards, via: _via, shredded: _shredded, devicesOnly: _devicesOnly, quiet: _quiet, reader: _reader, ...keys } = space;
+    const { entry: _entry, boards: _boards, via: _via, shredded: _shredded, devicesOnly: _devicesOnly, quiet: _quiet, reader: _reader, keepReleases: _keepReleases, ...keys } = space;
     return keys;
   }
 

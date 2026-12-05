@@ -260,6 +260,21 @@ export interface SpaceInfo extends SpaceRef {
   quiet?: true;
 }
 
+/**
+ * What a device keeps of a project's releases (releasekeep.ts): the releases from Weave's own files, which members
+ * otherwise get only from whoever is online with them. `keep` unset: this device wasn't asked yet.
+ */
+export interface ReleaseKeepingInfo {
+  project: { id: string; name: string };
+  keep?: 'off' | 'latest' | 'all';
+  releases: Array<{ id: string; name: string; tag: string; bytes: number; mine: boolean; kept: boolean; here: boolean }>;
+  /** What keeping the latest of each, or all, takes on this computer. */
+  latestBytes: number;
+  allBytes: number;
+  /** The storage node this device's places are held at, which gets what it keeps. */
+  heldAt?: string;
+}
+
 export interface GumroadInfo {
   /** This copy of Weave knows the Weave application on Gumroad (it has its client ID), so it can connect in the browser. */
   available: boolean;
@@ -2301,6 +2316,10 @@ export interface Backend {
   setGuestsAskFirst(input: { project: string; ask: boolean }): Promise<LensGuestsInfo>;
   /** Whether this node holds a space (or, without one, every space) for others, or only looks up its meeting points. */
   setQuiet(input: { space?: string; on: boolean }): Promise<SpaceInfo | undefined>;
+  /** A project's releases with files of their own (from Weave), and which of them this device keeps ahead. */
+  releaseKeeping(project: string): Promise<ReleaseKeepingInfo>;
+  /** Which of a project's releases this device keeps ahead and hands on: off, the latest of each, or all. */
+  setReleaseKeeping(input: { project: string; keep: 'off' | 'latest' | 'all' }): Promise<ReleaseKeepingInfo>;
   /** Sign in with your company: hand an OIDC ID token to the space's attestor (and use it for the key service). */
   signIn(input: { space: string; idToken: string }): Promise<void>;
   /** Unlock a managed space's keys with its key service now (they unlock by themselves too). */
@@ -2961,7 +2980,7 @@ export { LENS_CSP, lensCsp } from './lenscsp.ts';
 
 export const RPC_METHODS: readonly RpcMethod[] = [
   'whoami', 'publish', 'feed', 'addAgent', 'addNodeAgent', 'agentToken', 'agentTokens', 'revokeAgentMachine', 'agentScope', 'setAgentScope', 'updateAgent', 'join', 'status',
-  'spaces', 'createGroup', 'createProject', 'invite', 'joinSpace', 'lookAtInvite', 'createOnboardLink', 'onboardLinks', 'revokeOnboardLink', 'lookAtOnboardLink', 'followOnboardLink', 'playLinks', 'removePlayLink', 'pairPhone', 'phones', 'unpairPhone', 'setHomeVisibility', 'followBoard', 'leave', 'handOver', 'closeSpace', 'setHistory', 'setBoardRule', 'keepPost', 'fading', 'shred', 'fetchOlder', 'keepers', 'letCopiesGo', 'dropKept', 'manageSpace', 'unlockSpace', 'destroyCompanyKey', 'signIn', 'setHold', 'setDevicesOnly', 'setServing', 'setQuiet', 'lensGuests', 'setLensGuest', 'setGuestsAskFirst', 'approveAgent', 'setVisitors', 'agentBlocked', 'escrowRecovery', 'openEscrow', 'createCompany', 'company', 'companyAction', 'enrollLink', 'inviteByEmail', 'link', 'links', 'setScim', 'scim', 'setConsole', 'consoleInfo', 'companySignIn', 'signInStatus', 'consoleOperatorLink', 'backup', 'saveBackup', 'keystores', 'moveHomeKey', 'linkNode', 'linkBrowser', 'addAuditStream', 'removeAuditStream', 'auditStreams', 'exportSpace', 'audit', 'knocks', 'answerKnock', 'setBoardAccess', 'members', 'removeMember',
+  'spaces', 'releaseKeeping', 'setReleaseKeeping', 'createGroup', 'createProject', 'invite', 'joinSpace', 'lookAtInvite', 'createOnboardLink', 'onboardLinks', 'revokeOnboardLink', 'lookAtOnboardLink', 'followOnboardLink', 'playLinks', 'removePlayLink', 'pairPhone', 'phones', 'unpairPhone', 'setHomeVisibility', 'followBoard', 'leave', 'handOver', 'closeSpace', 'setHistory', 'setBoardRule', 'keepPost', 'fading', 'shred', 'fetchOlder', 'keepers', 'letCopiesGo', 'dropKept', 'manageSpace', 'unlockSpace', 'destroyCompanyKey', 'signIn', 'setHold', 'setDevicesOnly', 'setServing', 'setQuiet', 'lensGuests', 'setLensGuest', 'setGuestsAskFirst', 'approveAgent', 'setVisitors', 'agentBlocked', 'escrowRecovery', 'openEscrow', 'createCompany', 'company', 'companyAction', 'enrollLink', 'inviteByEmail', 'link', 'links', 'setScim', 'scim', 'setConsole', 'consoleInfo', 'companySignIn', 'signInStatus', 'consoleOperatorLink', 'backup', 'saveBackup', 'keystores', 'moveHomeKey', 'linkNode', 'linkBrowser', 'addAuditStream', 'removeAuditStream', 'auditStreams', 'exportSpace', 'audit', 'knocks', 'answerKnock', 'setBoardAccess', 'members', 'removeMember',
   'addService', 'artifacts', 'catalog', 'catalogArtifact', 'listInCatalog', 'unlistFromCatalog', 'openWebsite', 'services', 'setService', 'removeService', 'serviceProfiles', 'servicesIn', 'shippedServices', 'serviceActions', 'servicePanels', 'serviceLists', 'setServicePolicy', 'setArtifactAccess', 'withdrawArtifact', 'launchWebsite', 'programConsents', 'withdrawProgramConsent', 'releaseFile', 'getArtifactFile', 'artifactFileJob', 'fetchers', 'addFetcher', 'setFetcher', 'removeFetcher', 'keyvaults', 'addKeyvault', 'removeKeyvault', 'addClientApp', 'removeClientApp', 'setupPacks', 'startKeyvaultApp', 'keyvaultOwners', 'finishKeyvaultApp', 'keyvaultReachable', 'removeKeyvaultApp', 'handKeyvault', 'serviceSettings', 'setServiceSetting', 'startServiceSignIn', 'finishServiceSignIn', 'askService', 'serviceRequests', 'platforms', 'accountProof', 'linkAccount', 'startAccountProof', 'finishAccountProof', 'accounts', 'myAccounts',
   'createCommunity', 'community', 'setCommunity', 'setModerator',
   'agentBoards', 'closeBoardToAgents', 'posts', 'post', 'submit', 'confirmCoauthor', 'coauthorRequests', 'editPost', 'deletePost', 'upvote', 'save', 'share', 'boards', 'setBoard', 'curate', 'setBoardLens', 'shareLens', 'boardView', 'boardAction', 'lensFile', 'lensKinds', 'lensSite', 'lensNet', 'allowLensNet', 'allowLensLocation', 'widgetReleases', 'sendWidget', 'widgetView', 'widgetAction', 'approveWidget',

@@ -106,6 +106,7 @@ import { WeaveError, timed, type AppAsset } from '@weave/core';
 import { shippedPacks, SHIPPED_DIR } from './shipped.ts';
 import { SwarmNode, type SpaceAccess } from '@weave/net';
 import { Holder } from './holder.ts';
+import { KEEP_RELEASES, releasesOffered, releasesToKeep, type KeepReleases } from './releasekeep.ts';
 import { Onboarding, storageFor, storageSocket, WEB_PAGE } from './onboard.ts';
 import {
   noAgentError,
@@ -125,6 +126,7 @@ import {
   type PostInfo,
   type PublishInput,
   type SpaceInfo,
+  type ReleaseKeepingInfo,
   type Whoami,
   type ServiceSettingsInfo,
   type ShippedServiceInfo,
@@ -1685,6 +1687,76 @@ export class WeaveNode implements Backend {
     return input.space ? this.#kernel.spaceInfo(this.#kernel.space(input.space)) : undefined;
   }
 
+  // ---------------------------------------------------------------- releases kept ahead (releasekeep.ts)
+
+  /** Blobs being fetched for releases kept here, so each is asked for once at a time. */
+  #keeping = new Set<string>();
+
+  /** Ask for blobs: the peers this node reaches, and the storage node its places are held at (it looks further). */
+  #wantBlobs(hashes: string[]): void {
+    this.#swarm?.want(hashes);
+    this.#holder.want(hashes);
+  }
+
+  /** A project's releases with files to keep, what this device keeps of them, and how much of that is here. */
+  async releaseKeeping(project: string): Promise<ReleaseKeepingInfo> {
+    const space = this.#kernel.project(project);
+    const artifacts = artifactsOf(this.#kernel.entries(space), this.#kernel.state(space).maintainers);
+    const me = this.identity.author;
+    const kept = new Set(releasesToKeep(artifacts, space.keepReleases, me).map((r) => r.id));
+    const releases = releasesOffered(artifacts, me).map((r) => ({ id: r.id, name: r.name, tag: r.tag, bytes: r.bytes, mine: r.mine, kept: kept.has(r.id), here: r.parts.every((p) => this.blobs.has(p.hash)) }));
+    const latest = releasesToKeep(artifacts, 'latest', me);
+    const holder = this.#holder.info();
+    return {
+      project: { id: space.id, name: this.#kernel.spaceName(space) },
+      ...(space.keepReleases ? { keep: space.keepReleases } : {}),
+      releases,
+      latestBytes: latest.reduce((n, r) => n + r.bytes, 0),
+      allBytes: releases.reduce((n, r) => n + r.bytes, 0),
+      ...(holder ? { heldAt: holder.storage } : {}),
+    };
+  }
+
+  /** Which of a project's releases this device keeps ahead: off, the latest of each, or all. Its own choice. */
+  async setReleaseKeeping(input: { project: string; keep: KeepReleases }): Promise<ReleaseKeepingInfo> {
+    if (!KEEP_RELEASES.includes(input.keep)) throw new Error(`keep is one of ${KEEP_RELEASES.join(', ')}`);
+    const space = this.#kernel.project(input.project);
+    space.keepReleases = input.keep;
+    saveSpace(this.home, space);
+    this.#keepReleases();
+    return this.releaseKeeping(space.id);
+  }
+
+  /**
+   * Keep the releases this device keeps: fetch what isn't here (a few at a time, from whoever has them) and hand
+   * what is to the storage node its places are held at. Returns how many blobs went there.
+   */
+  #keepReleases(): number {
+    const me = this.identity.author;
+    const missing: string[] = [];
+    const here: Array<{ hash: string; data: () => Uint8Array | undefined }> = [];
+    for (const space of this.#spaces.values()) {
+      if (space.kind !== 'project' || space.reader) continue;
+      const state = this.#kernel.state(space);
+      // Only where something is kept: this device chose to, or its person releases there.
+      if (state.releasesOf || ((space.keepReleases ?? 'off') === 'off' && !state.maintainers.has(me))) continue;
+      for (const r of releasesToKeep(artifactsOf(this.#kernel.entries(space), state.maintainers), space.keepReleases, me))
+        for (const p of r.parts) {
+          if (this.blobs.has(p.hash)) here.push({ hash: p.hash, data: () => this.blobs.get(p.hash) });
+          else if (!this.#keeping.has(p.hash)) missing.push(p.hash);
+        }
+    }
+    for (const hash of missing.slice(0, 16)) {
+      this.#keeping.add(hash);
+      this.blobs
+        .fetch(hash, (hashes) => this.#wantBlobs(hashes), 120_000)
+        .then(() => this.#holder.hand([{ hash, data: () => this.blobs.get(hash) }]))
+        .catch(() => {})
+        .finally(() => this.#keeping.delete(hash));
+    }
+    return this.#holder.hand(here);
+  }
+
   /** Connect to peers and join all topics. */
   async goOnline(): Promise<void> {
     if (this.#swarm) return;
@@ -2541,6 +2613,7 @@ export class WeaveNode implements Backend {
       last = now;
     };
     this.#content.prefetchBlobs();
+    this.#keepReleases();
     // Who holds which space for others follows its maintainers' setting (and our own choice): found there, or not.
     this.#applyServing();
     // An always-on node keeps spaces and hosts rooms: it does nothing for its person that their computers do.
@@ -3855,6 +3928,7 @@ export class WeaveNode implements Backend {
       get swarm() {
         return n.#swarm;
       },
+      wantBlobs: (hashes: string[]) => n.#wantBlobs(hashes),
       threadInfo: n.#kernel.threadInfo.bind(n.#kernel),
       voters: n.#kernel.voters.bind(n.#kernel),
     };
@@ -4161,7 +4235,7 @@ export class WeaveNode implements Backend {
       get blobs() {
         return n.blobs;
       },
-      wantBlobs: (hashes: string[]) => n.#swarm?.want(hashes),
+      wantBlobs: (hashes: string[]) => n.#wantBlobs(hashes),
       get replica() {
         return n.replica;
       },
