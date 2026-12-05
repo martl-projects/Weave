@@ -1244,54 +1244,90 @@ export function OnlyOnComputers({ space }: { space: SpaceInfo }) {
 
 const megabytes = (bytes: number) => (bytes < 100_000 ? `${Math.max(1, Math.round(bytes / 1000))} KB` : `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`);
 
+/** A picture in a line: who has it, where it goes, who gets it. A step crossed out is off, or left out. */
+export function Picto({ steps }: { steps: Array<{ icon: Parameters<typeof Icon>[0]['name']; label: string; off?: boolean }> }) {
+  return (
+    <div className="picto" aria-hidden="true">
+      {steps.map((s, i) => (
+        <span key={i} className="picto-pair">
+          {i > 0 && <span className="picto-arrow">→</span>}
+          <span className={s.off ? 'picto-step off' : 'picto-step'}>
+            <Icon name={s.icon} size={32} />
+            <span className="small">{s.label}</span>
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Where a project's releases are hosted from this device: its storage node, when it has one, or this computer. */
+const hostedAt = (info: ReleaseKeepingInfo) => (info.heldAt ? new URL(info.heldAt).host : undefined);
+
+/** The picture of hosting releases: the release, then this computer or the storage node, then the others. */
+function KeepPicto({ info, name }: { info: ReleaseKeepingInfo; name: string }) {
+  const { t } = useTexts();
+  const host = hostedAt(info);
+  return <Picto steps={[{ icon: 'box', label: name }, host ? { icon: 'database', label: host } : { icon: 'home', label: t('keep.pic.computer') }, { icon: 'users', label: t('keep.pic.others') }]} />;
+}
+
 /**
  * A project's releases from Weave's own files, asked about once: members get them only from whoever is online with
- * them, so keeping them here helps the others when the one who released them is off. Not on Weave Web or a phone.
+ * them, so hosting them here (and at the storage node) helps the others when nobody else is. Not on Weave Web.
  */
 export function KeepReleasesAsk({ project }: { project: SpaceInfo }) {
   const { t } = useTexts();
   const { data } = useApi(() => (bridge.web ? Promise.resolve(null) : api<ReleaseKeepingInfo>('releaseKeeping', project.id)), [project.id]);
   if (!data || data.keep || !data.releases.some((r) => !r.mine)) return null;
   const latest = data.releases.find((r) => !r.mine)!;
-  const set = (keep: ReleaseKeepingInfo['keep']) => attempt(() => api('setReleaseKeeping', { project: project.id, keep }).then(bump), t(keep === 'off' ? 'keep.set.off' : 'keep.set.latest', { project: project.name }));
+  const host = hostedAt(data);
+  const set = (keep: 'off' | 'latest') => attempt(() => api('setReleaseKeeping', { project: project.id, keep }).then(bump), t(`keep.set.${keep}`, { project: project.name }));
   return (
     <div className="notice keep-ask">
-      <span className="grow">{t('keep.ask', { project: project.name, n: data.releases.length, name: `${latest.name} ${latest.tag}`, size: megabytes(data.latestBytes) })}</span>
+      <span className="grow">{t(host ? 'keep.ask.node' : 'keep.ask', { name: `${latest.name} ${latest.tag}`, size: megabytes(data.latestBytes), host: host ?? '' })}</span>
+      <Info>
+        <KeepPicto info={data} name={latest.name} />
+        {t(host ? 'keep.why.node' : 'keep.why')}
+      </Info>
       <AsyncButton onClick={() => set('latest')}>{t('keep.ask.yes')}</AsyncButton>
       <AsyncButton onClick={() => set('off')}>{t('keep.ask.no')}</AsyncButton>
     </div>
   );
 }
 
-/** Which of a project's releases this device keeps ahead and hands on (to its storage node, too): its own choice. */
+/** Which of a project's releases this device hosts for the others (at its storage node, too): its own choice. */
 export function ReleaseKeeping({ project }: { project: SpaceInfo }) {
   const { t } = useTexts();
   const { data } = useApi(() => (bridge.web ? Promise.resolve(null) : api<ReleaseKeepingInfo>('releaseKeeping', project.id)), [project.id]);
   if (!data || !data.releases.length) return null;
+  const host = hostedAt(data);
   const current = data.keep ?? 'off';
   const set = (keep: NonNullable<ReleaseKeepingInfo['keep']>) => attempt(() => api('setReleaseKeeping', { project: project.id, keep }).then(bump), t(`keep.set.${keep}`, { project: project.name }));
   const sizes = { off: '', latest: megabytes(data.latestBytes), all: megabytes(data.allBytes) };
   return (
     <fieldset>
-      <legend>{t('keep.legend')}</legend>
-      {(['off', 'latest', 'all'] as const).map((keep) => (
-        <div key={keep} className="field-row">
-          <input id={`keep-${project.id}-${keep}`} type="radio" name={`keep-${project.id}`} checked={current === keep} onChange={() => void set(keep)} />
-          <label htmlFor={`keep-${project.id}-${keep}`}>
-            <b>{t(`keep.${keep}`)}</b>
-            {sizes[keep] && <span className="small"> · {sizes[keep]}</span>}
-          </label>
-        </div>
-      ))}
-      <ul className="small">
+      <legend>{t(host ? 'keep.legend.node' : 'keep.legend')}</legend>
+      <KeepPicto info={data} name={data.releases[0].name} />
+      <div className="choices">
+        {(['off', 'latest', 'all'] as const).map((keep) => (
+          <span key={keep}>
+            <input id={`keep-${project.id}-${keep}`} type="radio" name={`keep-${project.id}`} checked={current === keep} onChange={() => void set(keep)} />
+            <label htmlFor={`keep-${project.id}-${keep}`}>
+              <b>{t(`keep.${keep}`)}</b>
+              {sizes[keep] && <span className="small muted">{sizes[keep]}</span>}
+            </label>
+          </span>
+        ))}
+      </div>
+      <p className="small muted">{t(host ? 'keep.why.node' : 'keep.why')}</p>
+      <ul className="plain small">
         {data.releases.map((r) => (
-          <li key={r.id}>
-            {r.name} {r.tag} · {megabytes(r.bytes)} · {t(r.here ? 'keep.here' : r.kept ? 'keep.coming' : 'keep.not.here')}
+          <li key={r.id} title={t(r.here ? 'keep.here' : r.kept ? 'keep.coming' : 'keep.not.here')}>
+            {r.here ? <Icon name="check" /> : r.kept ? <Icon name="download" /> : <span className="muted">–</span>} {r.name} {r.tag} · {megabytes(r.bytes)}
             {r.mine && <span className="muted"> · {t('keep.mine')}</span>}
           </li>
         ))}
       </ul>
-      <p className="small muted">{t(data.heldAt ? 'keep.held' : 'keep.why', { host: data.heldAt ? new URL(data.heldAt).host : '' })}</p>
     </fieldset>
   );
 }
@@ -1386,10 +1422,7 @@ export function NewcomerHistory({ space, canSet }: { space: SpaceInfo; canSet: b
         <div key={value} className="field-row">
           <input id={`history-${space.id}-${value}`} type="radio" name={`history-${space.id}`} checked={space.history === value} disabled={!canSet} onChange={() => void set(value)} />
           <label htmlFor={`history-${space.id}-${value}`}>
-            <span>
-              <b>{t(`history.${value}`)}</b>
-              <span className="small"> · {t(`history.${value}.detail`)}</span>
-            </span>
+            <b>{t(`history.${value}`)}</b>
           </label>
         </div>
       ))}
