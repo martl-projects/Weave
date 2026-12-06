@@ -1338,11 +1338,15 @@ export class Services {
           return this.serviceInfo(current()).spaces.map(({ id, kind, name: spaceName }) => ({ id, kind, name: spaceName, settings: { ...(current().spaceSettings?.[id] ?? {}), ...(kept[id] ?? {}) }, sources: sources(id) }));
         })(),
       }),
-      events: (since) =>
-        this.h.decodeAll()
-          .filter((d) => (!since || d.event.time > since) && this.serviceSees(current(), key.did, d))
+      // The service as kept is read once for all of the log, not once per event: reading it opens services.json,
+      // and per event that was 9 of the 23 s a daemon with 66,000 events and a few services took to start (6.12.2026).
+      events: (since) => {
+        const stored = current();
+        return this.h.decodeAll()
+          .filter((d) => (!since || d.event.time > since) && this.serviceSees(stored, key.did, d))
           .sort((a, b) => a.event.time.localeCompare(b.event.time))
-          .map((d) => this.itemFor(d)),
+          .map((d) => this.itemFor(d));
+      },
       watch: async (onItem, signal) => {
         const unsubscribe = this.h.replica.onAppend((event) => {
           const decoded = this.h.decode(event);

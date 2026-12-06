@@ -80,8 +80,10 @@ export async function ensureDaemon(home: Home, version: string): Promise<Running
     const line = String(chunk).split('\n').findLast((l) => l.startsWith('weave: '));
     if (line) reason = line.slice(7).trim();
   });
+  // A daemon that is still running is waited for: a large home takes a while to open, and one that was ended at
+  // 20 s never started at all (6.12.2026: 23 s to its first answer, ended again and again). Only one that hangs is.
   const started = Date.now();
-  while (Date.now() - started < 20_000) {
+  while (Date.now() - started < START_WAIT_MS) {
     if (child.exitCode !== null) {
       await new Promise((resolve) => setTimeout(resolve, 100)); // the last of its output
       throw new Error(reason ?? `the Weave daemon exited (code ${child.exitCode})`);
@@ -91,8 +93,11 @@ export async function ensureDaemon(home: Home, version: string): Promise<Running
     await new Promise((resolve) => setTimeout(resolve, 200));
   }
   child.kill();
-  throw new Error('the Weave daemon did not start within 20 seconds');
+  throw new Error(`the Weave daemon did not start within ${START_WAIT_MS / 1000} seconds`);
 }
+
+/** How long a daemon that is still running gets to answer for the first time. */
+const START_WAIT_MS = 120_000;
 
 /**
  * Start this home's daemon again, also when the one holding the home doesn't answer: asked to stop if it answers,

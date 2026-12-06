@@ -5,6 +5,7 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { startApi } from '../src/api.ts';
 import { WeaveNode, closeOpenStores } from '../src/index.ts';
 import { parseOrigin } from '@weave/core';
+import { Services } from '../src/services.ts';
 import { readSecretJson, writeSecretJson } from '../src/vault.ts';
 import { placeholderComponent, releaseService, serviceFromRelease } from './helpers/release.ts';
 
@@ -83,6 +84,21 @@ describe('services', () => {
     expect(gate.events().map((i) => i.body)).not.toContainEqual(expect.objectContaining({ text: 'from elsewhere' }));
     // And nobody else's token opens it.
     expect(martl.serviceGate('not-a-token')).toBeUndefined();
+  });
+
+  it('reads the service as kept once for all of the log, not once per event (a daemon took 23 s to start)', async () => {
+    const martl = person('martl');
+    await martl.createProject({ name: 'Weave' });
+    await serviceFromRelease(martl, { name: 'echo', manifest: ECHO, component: placeholderComponent(), project: 'Weave', spaces: ['Weave'] });
+    for (let i = 0; i < 30; i++) await martl.submit({ space: 'Weave', title: `Post ${i}` });
+    const gate = martl.serviceGate(tokenOf(martl, 'echo'))!;
+    const reads = vi.spyOn(Services.prototype, 'storedService');
+    try {
+      gate.events();
+      expect(reads).toHaveBeenCalledTimes(1);
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   it('takes no requests when it reads nothing: its key signs its profile alone', async () => {
