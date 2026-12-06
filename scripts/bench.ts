@@ -32,6 +32,21 @@ if (mode === 'seed') {
     for (const from of all) for (const to of all) if (from !== to) for (const e of from.replica.events()) to.replica.ingest(e);
   };
   sync();
+  // Many places, as a real home has: groups with someone who left (new keys, meeting points per key), and small projects.
+  const places = Number(process.env.BENCH_PLACES ?? 20);
+  for (let i = 0; i < places; i++) {
+    const name = `Place ${i}`;
+    if (i % 2) await martin.createProject({ name });
+    else await martin.createGroup(name);
+    await lena.joinSpace(await martin.invite(name));
+    if (i % 4 === 0) {
+      await kofi.joinSpace(await martin.invite(name));
+      sync();
+      await martin.removeMember(name, kofi.identity.author);
+    }
+    for (let j = 0; j < 5; j++) await martin.say({ space: name, text: `hello ${j}` });
+  }
+  sync();
   // Deterministic, so every run builds the same history.
   let s = 7;
   const random = () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 2 ** 32);
@@ -89,6 +104,10 @@ if (mode === 'seed') {
     return node.posts({ space: 'Bench' });
   });
   await time('members', () => node.members('Bench'));
+  // A daemon's round and what going online asks: where a large home spent its time at every start (6.12.2026).
+  await time('meeting points (topics)', () => node.topics.length);
+  await time('round (reconcile), first', () => node.reconcile());
+  await time('round (reconcile), again', () => node.reconcile());
   global.gc?.();
   console.log(`${'heap after reads'.padEnd(34)} ${((process.memoryUsage().heapUsed - before) / 1e6).toFixed(1).padStart(9)} MB`);
   console.log(`${'events'.padEnd(34)} ${String((await node.status()).events).padStart(9)}`);

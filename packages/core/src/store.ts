@@ -11,6 +11,15 @@ export interface StoredV2 {
   body?: Json;
 }
 
+/** What Replica.select and LogStore.select narrow events down by: each one given must hold. */
+export interface StoreQuery {
+  /** The space (scope) the events are in. */
+  scope?: string;
+  /** The kinds, as they are written (legacy names too: see kindNames). */
+  kinds?: readonly string[];
+  author?: Did;
+}
+
 /**
  * Append-only storage of the events a node holds. Validation happens in
  * Replica, not here.
@@ -64,6 +73,13 @@ export interface LogStore {
   signers2(): Did[];
   /** The v2 events of a space, by claimed time; from `since` on if given (and before `until`). */
   inSpace2(space: string, since?: string, until?: string): StoredV2[];
+  /**
+   * The events of a space, of some kinds, or by an author, narrowed down where they are stored (an index), so reading
+   * a few doesn't read them all: v2 events with their bodies where held, and v1 events of the keys' logs (not the ones
+   * held alone). In no particular order; Replica.select checks and orders them as `events` does. A store without it is
+   * read whole.
+   */
+  select?(query: StoreQuery): { v2: StoredV2[]; v1: WeaveEvent[] };
   /** A key's v2 events, by n. */
   range2(signer: Did): StoredV2[];
   body(hash: string): Json | undefined;

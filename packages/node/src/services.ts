@@ -815,7 +815,7 @@ export class Services {
   }
 
   async serviceProfiles(): Promise<ServiceProfileInfo[]> {
-    const events = this.h.replica.events((e) => e.kind === KIND_SERVICE_PROFILE);
+    const events = this.h.replica.select({ kinds: [KIND_SERVICE_PROFILE] });
     return profilesOf(events, (signer, author) => this.isServiceKey(signer, author)).map((p) => ({
       did: p.did,
       person: this.h.actor(p.person, p.person),

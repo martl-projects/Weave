@@ -259,7 +259,7 @@ export class Channels {
   #answerKnocks(): number {
     const handled = new Set(this.core.selfBodies(KIND_KNOCK_HANDLED).map((b) => b.knock));
     let changed = 0;
-    for (const event of this.node.replica.events((e) => e.kind === KIND_KNOCK && e.author !== this.#me)) {
+    for (const event of this.node.replica.select({ kinds: [KIND_KNOCK] }, (e) => e.author !== this.#me)) {
       if (handled.has(event.id)) continue;
       const knock = this.readerKnock(event);
       if (!knock || this.asksFirst(knock.channel)) continue;

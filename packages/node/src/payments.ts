@@ -180,7 +180,7 @@ export class Payments {
     const handled = new Set(this.core.selfBodies(KIND_MEMBERSHIP_HANDLED).map((b) => b.request));
     const mine = new Map(this.#tierOffers(this.node.identity.author).map((t) => [t.id, t]));
     const out: MembershipRequestInfo[] = [];
-    for (const event of this.node.replica.events((e) => e.kind === KIND_MEMBERSHIP_REQUEST && e.author !== this.node.identity.author)) {
+    for (const event of this.node.replica.select({ kinds: [KIND_MEMBERSHIP_REQUEST] }, (e) => e.author !== this.node.identity.author)) {
       const id = event.id;
       const request = handled.has(id) ? undefined : this.core.tryOpen((me) => openMembershipRequest(event, me));
       const tier = request && mine.get(request.tier);
@@ -491,7 +491,7 @@ export class Payments {
    * (the app always does: you join a tier from its creator's hub).
    */
   #tierOffer(ref: string, creator?: Did): Tier {
-    const all = tiersOf(this.node.replica.events((e) => e.kind === KIND_TIER)).filter((t) => !creator || t.creator === creator);
+    const all = tiersOf(this.node.replica.select({ kinds: [KIND_TIER] })).filter((t) => !creator || t.creator === creator);
     let match = all.filter((t) => t.id === ref);
     if (!match.length) match = all.filter((t) => t.creator === this.node.identity.author && t.name.toLowerCase() === ref.toLowerCase());
     if (!match.length) match = all.filter((t) => t.name.toLowerCase() === ref.toLowerCase());
@@ -665,7 +665,7 @@ export class Payments {
    * shows as unchecked.
    */
   allBadges(): { series: BadgeSeries[]; badges: Badge[] } {
-    const all = badgesOf(this.node.replica.events((e) => e.kind === KIND_BADGE_SERIES || e.kind === KIND_BADGE || e.kind === KIND_BADGE_TRANSFER || e.kind === KIND_BADGE_NOTE));
+    const all = badgesOf(this.node.replica.select({ kinds: [KIND_BADGE_SERIES, KIND_BADGE, KIND_BADGE_TRANSFER, KIND_BADGE_NOTE] }));
     const claimed = new Set<string>();
     const series = all.series.flatMap((s): BadgeSeries[] => {
       if (!s.project) return [s];
@@ -888,7 +888,7 @@ export class Payments {
 
   #retired() {
     const history = this.#walletHistory();
-    return retiredOf(this.node.replica.events((e) => e.kind === KIND_SAFE_RETIRED), (r) => (r.kind === 'wallet' ? history.get(r.address.toLowerCase()) === r.by : !!r.space && this.#manages(r.space, r.by)));
+    return retiredOf(this.node.replica.select({ kinds: [KIND_SAFE_RETIRED] }), (r) => (r.kind === 'wallet' ? history.get(r.address.toLowerCase()) === r.by : !!r.space && this.#manages(r.space, r.by)));
   }
 
   /** When sealed events arrived in this run. */
@@ -912,7 +912,7 @@ export class Payments {
     const by = input.by ? new Set(input.by.map((who) => this.node.resolve(who))) : undefined;
     // Retired addresses are labels too, from their owners: whoever pays them is warned and told where to pay instead.
     const retired = [...this.#retired().values()].map((r) => ({ target: labelTarget(r.address), label: 'retired' as const, reason: r.successor ? `retired: pay ${r.successor} instead` : 'retired', by: r.by, time: r.time }));
-    return [...labelsOf(this.node.replica.events((e) => e.kind === KIND_LABEL)), ...retired]
+    return [...labelsOf(this.node.replica.select({ kinds: [KIND_LABEL] })), ...retired]
       .filter((l) => (!target || l.target === target) && (!by || by.has(l.by)))
       .map((l) => ({ ...l, by: { did: l.by, name: this.node.nameOf(l.by) }, mine: l.by === this.node.identity.author }));
   }
@@ -941,7 +941,7 @@ export class Payments {
   }
 
   #wallets() {
-    return walletsOf(this.node.replica.events((e) => e.kind === KIND_WALLET), this.#contractChecked);
+    return walletsOf(this.node.replica.select({ kinds: [KIND_WALLET] }), this.#contractChecked);
   }
 
   /** What the chain said about smart wallets' signatures (owner, address and proof → ok), from our sealed records. */
@@ -963,7 +963,7 @@ export class Payments {
   /** Ask the chain about smart wallets others linked that we haven't asked about yet. */
   async checkContractWallets(): Promise<number> {
     let checked = 0;
-    for (const link of contractWalletLinks(this.node.replica.events((e) => e.kind === KIND_WALLET))) {
+    for (const link of contractWalletLinks(this.node.replica.select({ kinds: [KIND_WALLET] }))) {
       if (this.#contractChecked(link.owner, link.address, link.proof) !== undefined) continue;
       let answer: string;
       try {
@@ -978,11 +978,11 @@ export class Payments {
   }
 
   #walletHistory() {
-    return walletHistoryOf(this.node.replica.events((e) => e.kind === KIND_WALLET), this.#contractChecked);
+    return walletHistoryOf(this.node.replica.select({ kinds: [KIND_WALLET] }), this.#contractChecked);
   }
 
   #treasuries() {
-    return treasuriesOf(this.node.replica.events((e) => e.kind === KIND_TREASURY), (space, author) => this.#manages(space, author));
+    return treasuriesOf(this.node.replica.select({ kinds: [KIND_TREASURY] }), (space, author) => this.#manages(space, author));
   }
 
   // ---------------------------------------------------------------- signing a Safe's transactions together
@@ -1056,7 +1056,7 @@ export class Payments {
   }
 
   #allSafeProposals() {
-    return safeProposalsOf(this.node.replica.events((e) => e.kind === KIND_SAFE_PROPOSAL || e.kind === KIND_SAFE_SIGNATURE));
+    return safeProposalsOf(this.node.replica.select({ kinds: [KIND_SAFE_PROPOSAL, KIND_SAFE_SIGNATURE] }));
   }
 
   #safeProposal(ref: string) {
@@ -1294,7 +1294,7 @@ export class Payments {
     if (!mine.size) return 0;
     const used = new Set(this.core.selfBodies(KIND_TICKET_RECORD).map((b) => b.tx));
     let granted = 0;
-    for (const event of this.node.replica.events((e) => e.kind === KIND_TICKET_REQUEST && e.author !== this.node.identity.author)) {
+    for (const event of this.node.replica.select({ kinds: [KIND_TICKET_REQUEST] }, (e) => e.author !== this.node.identity.author)) {
       if (this.#ticketChecks.has(event.id)) continue;
       const request = this.core.tryOpen((me) => openTicketRequest(event, me));
       const show = request && mine.get(request.show);
@@ -1351,7 +1351,7 @@ export class Payments {
   /** Tickets we hold, from what hosts boxed to us. */
   myTickets(): Array<{ show: string; tx: string; host: Did }> {
     const out: Array<{ show: string; tx: string; host: Did }> = [];
-    for (const event of this.node.replica.events((e) => e.kind === KIND_TICKET && e.author !== this.node.identity.author)) {
+    for (const event of this.node.replica.select({ kinds: [KIND_TICKET] }, (e) => e.author !== this.node.identity.author)) {
       const ticket = this.core.tryOpen((me) => openTicket(event, me));
       if (ticket) out.push({ ...ticket, host: event.author });
     }
@@ -1366,7 +1366,7 @@ export class Payments {
   }
 
   allShows(): Show[] {
-    return showsOf(this.node.replica.events((e) => e.kind === KIND_SHOW));
+    return showsOf(this.node.replica.select({ kinds: [KIND_SHOW] }));
   }
 
   /** A show by id, or by name (ours first). */

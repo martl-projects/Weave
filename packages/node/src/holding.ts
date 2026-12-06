@@ -261,7 +261,7 @@ export class Holding {
       const scopes = new Set([...this.#keptScopes(), scope]);
       const tags = new Map([...scopes].map((s) => [s, new Set<string>()]));
       const keys = new Map([...scopes].map((s) => [s, keepWrapKey(this.core.selfSecret(), s)]));
-      for (const r of this.node.replica.events((r) => scopes.has(r.scope))) tags.get(r.scope)!.add(keepTag(keys.get(r.scope)!, r.id));
+      for (const s of scopes) for (const r of this.node.replica.select({ scope: s })) tags.get(s)!.add(keepTag(keys.get(s)!, r.id));
       this.#keepTags = { at: this.node.clock(), scopes: tags };
       this.#keepTagsWatch ??= this.node.replica.onAppend((r) => {
         if (this.#keepTags?.scopes.has(r.scope)) this.#keepTags = undefined;

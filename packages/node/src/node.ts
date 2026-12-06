@@ -102,7 +102,7 @@ import {
   boardName,
   lensNotify,
 } from '@weave/core';
-import { WeaveError, timed, type AppAsset } from '@weave/core';
+import { WeaveError, kindNames, timed, type AppAsset } from '@weave/core';
 import { shippedPacks, SHIPPED_DIR } from './shipped.ts';
 import { SwarmNode, type SpaceAccess } from '@weave/net';
 import { Holder } from './holder.ts';
@@ -1067,14 +1067,14 @@ export class WeaveNode implements Backend {
     this.#managed.loadHalves();
     mark('spaces');
     // A newer server of this identity took over while we were away: stand down (nQ9JHlUV).
-    for (const r of this.replica.events((e) => e.kind === KIND_GENERATION && e.author === this.identity.author)) this.#companies.seeGeneration(r);
+    for (const r of this.replica.select({ kinds: [KIND_GENERATION], author: this.identity.author })) this.#companies.seeGeneration(r);
 
     // Pick up keys handed to us — new epochs and whole spaces — now and whenever they arrive.
     const isKeys = (e: WeaveRecord) => canonicalKind(e.kind) === KIND_REKEY || e.kind === KIND_GIFT;
     mark('generations');
     // Whose encryption keys have an ML-KEM key beside them: what is sealed to those is hybrid from here on (docs/post-quantum.md).
-    for (const said of this.replica.events((e) => e.kind === KIND_KEM)) learnKem(said.body);
-    const keyEvents = this.replica.events(isKeys);
+    for (const said of this.replica.select({ kinds: [KIND_KEM] })) learnKem(said.body);
+    const keyEvents = this.replica.select({ kinds: [...kindNames(KIND_REKEY), KIND_GIFT] });
     mark('reading key events');
     for (const event of keyEvents) this.#kernel.takeKeys(event);
     mark(`taking ${keyEvents.length} key events, of that ${Math.round(this.#kernel.giftChecks.ms)} ms in ${this.#kernel.giftChecks.n} checks of gifted keys and ${Math.round(this.#kernel.decodes.ms)} ms decoding everything ${this.#kernel.decodes.n}×`);
@@ -1343,7 +1343,7 @@ export class WeaveNode implements Backend {
         ...Object.keys(this.replica.heads())
           .filter((signer) => this.replica.authority.personOf(signer as Did) === me)
           .flatMap((signer) => this.replica.store.range(signer as Did, 1)),
-        ...this.replica.events().filter((e) => e.author === me && e.scope === 'public'),
+        ...this.replica.select({ author: me, scope: 'public' }),
       ] as unknown as Json[],
       spaces: this.#nodeSpaces(true) as unknown as Json[],
       bootstrap: this.config.bootstrap as unknown as Json,
@@ -1413,7 +1413,7 @@ export class WeaveNode implements Backend {
         ...Object.keys(this.replica.heads())
           .filter((signer) => this.replica.authority.personOf(signer as Did) === me)
           .flatMap((signer) => this.replica.store.range(signer as Did, 1)),
-        ...this.replica.events().filter((e) => e.author === me && e.scope === 'public'),
+        ...this.replica.select({ author: me, scope: 'public' }),
       ] as unknown as Json[],
       spaces: this.#nodeSpaces(true) as unknown as Json[],
       // What's in them, newest first, as much as the handover carries: the browser shows it at once, and hands it on to
@@ -1593,7 +1593,7 @@ export class WeaveNode implements Backend {
     if (space.kind === 'direct' || !gone.length) return spaceTopics(space, 0);
     const scope = spaceScope(space);
     const safe = new Map<number, boolean>();
-    for (const e of this.replica.events((r) => canonicalKind(r.kind) === KIND_REKEY && r.scope === scope)) {
+    for (const e of this.replica.select({ scope, kinds: kindNames(KIND_REKEY) })) {
       const body = e.body as { epoch?: unknown; boxes?: Record<string, unknown> } | null;
       const epoch = body?.epoch;
       if (!Number.isSafeInteger(epoch) || !space.keys[String(epoch)] || !mayDoAt(state, e, 'manage').ok) continue;
@@ -1782,7 +1782,7 @@ export class WeaveNode implements Backend {
     // Nor a key that may not sign it (an always-on node's: rooms only): one of the person's computers says it.
     if (grant && !permits(grant.permissions, KIND_KEM)) return;
     try {
-      const said = new Set(this.replica.events((e) => e.kind === KIND_KEM && e.author === this.identity.author).map((e) => (e.body as { key?: unknown } | null)?.key));
+      const said = new Set(this.replica.select({ kinds: [KIND_KEM], author: this.identity.author }).map((e) => (e.body as { key?: unknown } | null)?.key));
       for (const key of this.#encryption) {
         if (said.has(key.did)) continue;
         this.replica.write(this.identity, { kind: KIND_KEM, scope: 'public', body: announceKem(key.keys) });
@@ -2600,7 +2600,7 @@ export class WeaveNode implements Backend {
     if (this.config.standby) return 0;
     // A promoted server says which generation it is, once: an older one that comes back stands down when it hears.
     const generation = this.config.generation;
-    if (generation && !this.replica.events((e) => e.kind === KIND_GENERATION && e.author === this.identity.author && (e.body as { generation?: unknown } | null)?.generation === generation).length) {
+    if (generation && !this.replica.select({ kinds: [KIND_GENERATION], author: this.identity.author }, (e) => (e.body as { generation?: unknown } | null)?.generation === generation).length) {
       this.replica.write(this.identity, { kind: KIND_GENERATION, body: { generation } });
     }
     // Where the time goes, said when it was long (a page's node has one thread: nothing else moves meanwhile).

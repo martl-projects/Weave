@@ -97,7 +97,7 @@ export class ManagedKeys {
   sealedIn(scope: string): WeaveRecord[] {
     if (!this.#sealed) {
       this.#sealed = new Map();
-      for (const e of this.node.replica.events((r) => r.kind === KIND_SEALED && !r.missing)) {
+      for (const e of this.node.replica.select({ kinds: [KIND_SEALED] }, (r) => !r.missing)) {
         const list = this.#sealed.get(e.scope);
         if (list) list.push(e);
         else this.#sealed.set(e.scope, [e]);

@@ -35,7 +35,7 @@ export {
   type KeyState,
   type Role,
 } from './authority.ts';
-export { MemoryStore, MemoryV2, type LogStore, type StoredV2 } from './store.ts';
+export { MemoryStore, MemoryV2, type LogStore, type StoredV2, type StoreQuery } from './store.ts';
 export {
   boardRulesOf,
   GRACE_DAYS,
@@ -61,6 +61,7 @@ export { announceKem, boxHybrid, boxTo, ephemeralKeys, isHybridBox, KEM_PUBLIC_B
 export { openMany, type Preopened, type PreopenWork } from './preopen.ts';
 export {
   canonicalKind,
+  kindNames,
   currentEpoch,
   decodeInvite,
   isInviteLink,

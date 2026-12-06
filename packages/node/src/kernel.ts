@@ -14,7 +14,10 @@ import type { Forgetting } from './retention.ts';
 import type { Services } from './services.ts';
 import type { Decoded, WeaveNode } from './node.ts';
 import { replicaOrder, photoOrderOf, photoPosesOf, DEFAULT_PAGE, carriedItem, meetTopic, summary, KIND_PAGE, KIND_SPACE_PHOTO } from './shared.ts';
-import { newSpace, directSpace } from '@weave/core';
+import { newSpace, directSpace, kindNames } from '@weave/core';
+
+/** A rekey under every name it is written with (Replica.select asks for the names). */
+const REKEY_KINDS = kindNames(KIND_REKEY);
 import { channelsOf, timed } from '@weave/core';
 /*
  * The kernel: the spaces this node holds and their keys, epochs, rekeys and
@@ -180,7 +183,7 @@ export class Kernel {
     // Our carries as written (the decoded views have them only as the events they restate).
     const scope = spaceScope(space);
     const carries = this.node.replica
-      .events((r) => r.scope === scope && r.author === this.node.identity.author && r.kind === KIND_SEALED)
+      .select({ scope, author: this.node.identity.author, kinds: [KIND_SEALED] })
       .flatMap((r) => {
         const d = this.decode(r);
         return d && d.inner.kind === KIND_CARRY ? [d] : [];
@@ -317,7 +320,7 @@ export class Kernel {
   #countingRekeys(space: StoredSpace, state: SpaceState = this.state(space)): Array<{ epoch: number; time: string; seen: string }> {
     const scope = spaceScope(space);
     return this.node.replica
-      .events((r) => canonicalKind(r.kind) === KIND_REKEY && r.scope === scope)
+      .select({ scope, kinds: REKEY_KINDS })
       .flatMap((e) => {
         const epoch = (e.body as { epoch?: unknown } | null)?.epoch;
         if (!Number.isSafeInteger(epoch) || !space.keys[String(epoch)] || !mayDoAt(state, e, 'manage').ok) return [];
@@ -356,7 +359,7 @@ export class Kernel {
     if (!state.cutoffs?.some((c) => c.managed)) return 0;
     const scope = spaceScope(space);
     const counts = new Map<string, boolean>();
-    for (const e of this.node.replica.events((x) => x.scope === scope && canonicalKind(x.kind) === KIND_REKEY)) {
+    for (const e of this.node.replica.select({ scope, kinds: REKEY_KINDS })) {
       const opened = this.core.tryOpen((me) => openRekey(e, me));
       if (!opened) continue;
       const epoch = String(opened.epoch);
@@ -438,7 +441,7 @@ export class Kernel {
    */
   rekeysByScope(): Map<string, ReturnType<Kernel['node']['replica']['events']>> {
     const by = new Map<string, ReturnType<Kernel['node']['replica']['events']>>();
-    for (const e of this.node.replica.events((r) => canonicalKind(r.kind) === KIND_REKEY)) {
+    for (const e of this.node.replica.select({ kinds: REKEY_KINDS })) {
       const list = by.get(e.scope);
       if (list) list.push(e);
       else by.set(e.scope, [e]);
@@ -994,7 +997,7 @@ export class Kernel {
       // Two managers rekeyed at once: keep every key of the epoch, and all seal with the one from the rekey with the lowest id.
       const state = this.state(space);
       const all = this.node.replica
-        .events((e) => e.scope === event.scope && canonicalKind(e.kind) === KIND_REKEY && mayDoAt(state, e, 'manage').ok)
+        .select({ scope: event.scope, kinds: REKEY_KINDS }, (e) => mayDoAt(state, e, 'manage').ok)
         .flatMap((e) => {
           const o = this.core.tryOpen((me) => openRekey(e, me));
           return o && String(o.epoch) === epoch ? [{ id: e.id, key: o.key, author: e.author }] : [];

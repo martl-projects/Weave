@@ -141,7 +141,7 @@ export class People {
   /** Accounts elsewhere people said are theirs: on their hubs (who), or in a space; each checked by its platform's verifier. */
   async accounts(input: { space?: string; who?: string } = {}): Promise<AccountInfo[]> {
     // On hubs: public events, signed by the person. In a space: sealed for its members.
-    const claims = input.space ? accountClaimsOf(this.core.entries(this.core.space(input.space))) : accountClaimsOf(this.node.replica.events((e) => e.kind === KIND_ACCOUNT).map((e) => ({ kind: e.kind, body: e.body as Json, event: { author: e.author, time: e.time } })));
+    const claims = input.space ? accountClaimsOf(this.core.entries(this.core.space(input.space))) : accountClaimsOf(this.node.replica.select({ kinds: [KIND_ACCOUNT] }).map((e) => ({ kind: e.kind, body: e.body as Json, event: { author: e.author, time: e.time } })));
     const only = input.who ? this.resolve(input.who) : undefined;
     // Each checked by its verifier, all at once (known ones aren't asked again for an hour).
     const all = [...claims].filter(([did]) => !only || did === only).flatMap(([did, mine]) => [...mine.values()].map((claim) => ({ did, claim })));
@@ -166,7 +166,7 @@ export class People {
       else a.spaces.push({ id: where.space.id, kind: where.space.kind, name: where.space.name });
       byAccount.set(key, a);
     };
-    for (const claim of accountClaimsOf(this.node.replica.events((e) => e.kind === KIND_ACCOUNT && e.author === me).map((e) => ({ kind: e.kind, body: e.body as Json, event: { author: e.author, time: e.time } }))).get(me)?.values() ?? []) said(claim, { hub: true });
+    for (const claim of accountClaimsOf(this.node.replica.select({ kinds: [KIND_ACCOUNT], author: me }).map((e) => ({ kind: e.kind, body: e.body as Json, event: { author: e.author, time: e.time } }))).get(me)?.values() ?? []) said(claim, { hub: true });
     for (const space of this.core.spaces.values()) {
       if (space.kind === 'direct' || !this.core.state(space).members.has(me)) continue;
       for (const claim of accountClaimsOf(this.core.entries(space)).get(me)?.values() ?? []) said(claim, { space });
@@ -263,7 +263,7 @@ export class People {
       blocked: mine?.blocked.has(did) ?? false,
       muted: mine?.muted.has(did) ?? false,
       contact: this.contacts().has(did),
-      posts: posts ?? this.node.replica.events((e) => e.author === did && e.kind === 'weave.post').length,
+      posts: posts ?? this.node.replica.select({ kinds: ['weave.post'], author: did }).length,
       projects: this.publicProjectsOf(did),
       ...((claim) => (claim && claim.vouched !== false ? { company: { ...this.core.companies.companyOfPerson(did), ...(claim.vouched ? {} : { unconfirmed: true as const }) } } : {}))(this.core.companies.companyClaim(did)),
       links: this.core.companies.linksOf(did).filter((l) => l.state === 'linked'),
@@ -317,7 +317,7 @@ export class People {
     // person held a browser's node for 17 seconds).
     const authors = new Set<Did>(this.contacts().keys());
     const posts = new Map<Did, number>();
-    for (const e of this.node.replica.events((e) => e.kind === KIND_PROFILE || e.kind === 'weave.post')) {
+    for (const e of this.node.replica.select({ kinds: [KIND_PROFILE, 'weave.post'] })) {
       if (e.kind === KIND_PROFILE) authors.add(e.author);
       else posts.set(e.author, (posts.get(e.author) ?? 0) + 1);
     }
@@ -460,14 +460,14 @@ export class People {
     if (isDid(who)) return who;
     const key = personTargetOf(who);
     if (key) {
-      const known = new Set([this.node.identity.author, ...this.node.replica.events((e) => e.kind === KIND_PROFILE).map((e) => e.author), ...this.contacts().keys()]);
+      const known = new Set([this.node.identity.author, ...this.node.replica.select({ kinds: [KIND_PROFILE] }).map((e) => e.author), ...this.contacts().keys()]);
       const found = [...known].filter((did) => personKeyOf(did).startsWith(key));
       if (found.length === 0) throw new Error(`nobody with that address (${key}) is known here yet`);
       if (found.length > 1) throw new Error(`several people start with ${key} — use their did:key`);
       return found[0];
     }
     const matches = new Set<Did>();
-    for (const event of this.node.replica.events((e) => e.kind === KIND_PROFILE)) {
+    for (const event of this.node.replica.select({ kinds: [KIND_PROFILE] })) {
       const name = (event.body as { name?: unknown } | null)?.name;
       if (typeof name === 'string' && name.toLowerCase() === who.toLowerCase()) matches.add(event.author);
     }

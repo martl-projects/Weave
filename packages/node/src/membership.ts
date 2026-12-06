@@ -227,7 +227,7 @@ export class Membership {
   #openKnocks(): Array<{ id: string; event: WeaveRecord; space: StoredSpace; invite: string; note: string; rights: BoardRight[]; reader?: true }> {
     const handled = new Set(this.core.selfBodies(KIND_KNOCK_HANDLED).map((b) => b.knock));
     const out: Array<{ id: string; event: WeaveRecord; space: StoredSpace; invite: string; note: string; rights: BoardRight[]; reader?: true }> = [];
-    for (const event of this.node.replica.events((e) => e.kind === KIND_KNOCK && e.author !== this.node.identity.author)) {
+    for (const event of this.node.replica.select({ kinds: [KIND_KNOCK] }, (e) => e.author !== this.node.identity.author)) {
       const id = event.id;
       if (handled.has(id)) continue;
       const opened = this.core.tryOpen((me) => openKnock(event, me));

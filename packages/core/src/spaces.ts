@@ -207,6 +207,9 @@ const LEGACY_KINDS: Record<string, string> = {
 /** An event kind under its current name. */
 export const canonicalKind = (kind: string): string => LEGACY_KINDS[kind] ?? kind;
 
+/** Every name a kind is written under, its current one and those from before: what Replica.select asks for. */
+export const kindNames = (kind: string): string[] => [kind, ...Object.keys(LEGACY_KINDS).filter((old) => LEGACY_KINDS[old] === kind)];
+
 /** Everything a member holds about a space. Secret: whoever has it can read the space. */
 export interface SpaceKeys {
   kind: SpaceKind;

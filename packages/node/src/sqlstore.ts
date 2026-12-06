@@ -1,4 +1,4 @@
-import { eventId, eventIdV2, type ControlEventV2, type Did, type EventV2, type Json, type LogStore, type StoredV2, type WeaveEvent } from '@weave/core';
+import { eventId, eventIdV2, type ControlEventV2, type Did, type EventV2, type Json, type LogStore, type StoredV2, type StoreQuery, type WeaveEvent } from '@weave/core';
 
 /*
  * The event store over SQL: one table of signed events, indexed by id, signer and seq, space and time, so nothing has
@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS events2 (
   UNIQUE (signer, n)
 );
 CREATE INDEX IF NOT EXISTS events2_space ON events2 (space, time);
+CREATE INDEX IF NOT EXISTS events2_kind ON events2 (kind, space);
+CREATE INDEX IF NOT EXISTS events2_author ON events2 (author, kind);
 CREATE UNIQUE INDEX IF NOT EXISTS events2_chain ON events2 (signer, space, seq) WHERE seq IS NOT NULL;
 CREATE INDEX IF NOT EXISTS events2_cs ON events2 (signer, space, json_extract(json, '$.cs')) WHERE class = 'content';
 CREATE TABLE IF NOT EXISTS bodies (hash TEXT PRIMARY KEY, json TEXT NOT NULL);
@@ -245,6 +247,36 @@ export class SqlStore implements LogStore {
   inSpace2(space: string, since = '', until = '\uffff'): StoredV2[] {
     return (this.#v2.inSpace.all(space, since, until) as Array<{ id: string; json: string }>).map((row) => stored(row)!);
   }
+
+  /** LogStore.select: by the indexes on space, kind and author (one statement per shape of query, kept). */
+  select(query: StoreQuery): { v2: StoredV2[]; v1: WeaveEvent[] } {
+    const kinds = query.kinds ?? [];
+    if (query.kinds && !kinds.length) return { v2: [], v1: [] };
+    const shape = `${query.scope !== undefined ? 's' : ''}${query.author !== undefined ? 'a' : ''}${kinds.length}`;
+    let statements = this.#selects.get(shape);
+    if (!statements) {
+      // The same conditions, in the order the arguments come: v2 calls a space `space`, v1 `scope`.
+      const where = (table: string, space: string) => {
+        const terms = [
+          ...(query.scope !== undefined ? [`${table}${space} = ?`] : []),
+          ...(query.author !== undefined ? [`${table}author = ?`] : []),
+          ...(kinds.length ? [`${table}kind IN (${kinds.map(() => '?').join(', ')})`] : []),
+        ];
+        return terms.length ? ` WHERE ${terms.join(' AND ')}` : '';
+      };
+      statements = {
+        v2: this.db.prepare(`SELECT e.id, e.json, b.json AS body FROM events2 e LEFT JOIN bodies b ON b.hash = e.body${where('e.', 'space')}`),
+        v1: this.db.prepare(`SELECT json FROM events${where('', 'scope')}`),
+      };
+      this.#selects.set(shape, statements);
+    }
+    const args = [...(query.scope !== undefined ? [query.scope] : []), ...(query.author !== undefined ? [query.author] : []), ...kinds];
+    return {
+      v2: (statements.v2.all(...args) as Array<{ id: string; json: string; body: string | null }>).map((row) => (row.body === null ? stored(row)! : { ...stored(row)!, body: JSON.parse(row.body) as Json })),
+      v1: (statements.v1.all(...args) as Array<{ json: string }>).map((row) => JSON.parse(row.json) as WeaveEvent),
+    };
+  }
+  readonly #selects = new Map<string, { v2: SqlStatement; v1: SqlStatement }>();
 
   range2(signer: Did): StoredV2[] {
     return (this.#v2.bySigner.all(signer) as Array<{ id: string; json: string }>).map((row) => stored(row)!);

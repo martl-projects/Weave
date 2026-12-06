@@ -5,7 +5,7 @@ import { eventId, isWellFormedEvent, signEvent, verifyEventSignature, type Event
 import { bodyHash, bodyMatches, canonicalIdV2, classOf, eventIdV2, isWellFormedV2, isWireItemV2, signEventV2, verifyEventV2, type EventFieldsV2, type EventV2, type WireItemV2 } from './eventsV2.ts';
 import type { Did } from './keys.ts';
 import { isRecord, recordOfV1, recordOfV2, recordOrder, type WeaveRecord } from './records.ts';
-import { MemoryStore, type LogStore, type StoredV2 } from './store.ts';
+import { MemoryStore, type LogStore, type StoredV2, type StoreQuery } from './store.ts';
 import { timed } from './spent.ts';
 
 /**
@@ -122,28 +122,57 @@ export class Replica {
     }
   }
 
-  /** An event just taken in, in its place in what is kept. */
+  /** An event just taken in, in its place in what is kept (and in its index, if made). */
   #keep(record: WeaveRecord): void {
     const kept = this.#kept;
     if (!kept) return;
-    let lo = 0;
-    let hi = kept.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (recordOrder(kept[mid], record) <= 0) lo = mid + 1;
-      else hi = mid;
+    insertInOrder(kept, record);
+    const index = this.#index;
+    if (index?.of !== kept) return;
+    for (const [map, key] of [[index.byScope, record.scope], [index.byKind, record.kind]] as const) {
+      const list = map.get(key);
+      if (list) insertInOrder(list, record);
+      else map.set(key, [record]);
     }
-    kept.splice(lo, 0, record);
   }
 
   /** A body came: the kept events that stood without it are read with it. */
   #bodyCame(hash: string): void {
     const kept = this.#kept;
     if (!kept) return;
+    const index = this.#index?.of === kept ? this.#index : undefined;
     for (let i = 0; i < kept.length; i++) {
       const r = kept[i];
-      if (r.missing && isWireItemV2(r.wire) && r.wire.e.body === hash) kept[i] = this.#recordOf({ id: r.id, event: r.wire.e });
+      if (!(r.missing && isWireItemV2(r.wire) && r.wire.e.body === hash)) continue;
+      const read = this.#recordOf({ id: r.id, event: r.wire.e });
+      kept[i] = read;
+      if (!index) continue;
+      for (const list of [index.byScope.get(r.scope), index.byKind.get(r.kind)]) {
+        const at = list?.indexOf(r) ?? -1;
+        if (at >= 0) list![at] = read;
+      }
     }
+  }
+
+  /** What is kept, by scope and by kind, in order: for `select`. Made when first asked, for that one kept list. */
+  #index?: { of: WeaveRecord[]; byScope: Map<string, WeaveRecord[]>; byKind: Map<string, WeaveRecord[]> };
+
+  /** What is kept that a query can match: a scope's or a kind's records, not all of them, where it names one. */
+  #keptFor(query: StoreQuery): WeaveRecord[] {
+    const kept = (this.#kept ??= this.#read(() => true));
+    if (this.#index?.of !== kept) {
+      const byScope = new Map<string, WeaveRecord[]>();
+      const byKind = new Map<string, WeaveRecord[]>();
+      for (const r of kept) {
+        (byScope.get(r.scope) ?? byScope.set(r.scope, []).get(r.scope)!).push(r);
+        (byKind.get(r.kind) ?? byKind.set(r.kind, []).get(r.kind)!).push(r);
+      }
+      this.#index = { of: kept, byScope, byKind };
+    }
+    const { byScope, byKind } = this.#index;
+    if (query.scope !== undefined) return byScope.get(query.scope) ?? [];
+    if (query.kinds) return query.kinds.length === 1 ? (byKind.get(query.kinds[0]) ?? []) : query.kinds.flatMap((k) => byKind.get(k) ?? []).sort(recordOrder);
+    return kept;
   }
 
   /** Whose key this is, by what it signed (Authority.vouch). Where that changes which grant counts, what is kept is read anew. */
@@ -422,6 +451,37 @@ export class Replica {
     return this.#read(filter);
   }
 
+  /**
+   * What `events` gives for this query (and `filter`), read only as far as the store narrows it down: a space's rekeys
+   * read that space's rekeys, not the whole log. A home of 66,000 events read all of them at every one of dozens of
+   * such questions per round, 23 s to start (6.12.2026). Where what is read is kept (keepEvents), from an index of it.
+   */
+  select(query: StoreQuery, filter: (record: WeaveRecord) => boolean = () => true): WeaveRecord[] {
+    const kinds = query.kinds && new Set(query.kinds);
+    const match = (r: WeaveRecord) =>
+      (query.scope === undefined || r.scope === query.scope) && (!kinds || kinds.has(r.kind)) && (query.author === undefined || r.author === query.author) && filter(r);
+    if (this.#keeps) return this.#keptFor(query).filter(match);
+    if (!this.store.select) return this.#read(match);
+    const { v2, v1 } = this.store.select(query);
+    const all: WeaveRecord[] = [];
+    for (const stored of v2) {
+      const record = this.#recordOf(stored);
+      if (this.authority.check(record).ok && match(record)) all.push(record);
+    }
+    for (const event of v1) {
+      // As in #read: a v2 event with the same number is its re-signing, and stands for it.
+      if (this.store.byNumber(event.signer, event.seq) || !this.authority.check(event).ok) continue;
+      const record = recordOfV1(event);
+      if (match(record)) all.push(record);
+    }
+    for (const event of this.#alone()) {
+      if (!this.authority.check(event).ok) continue;
+      const record = recordOfV1(event);
+      if (match(record)) all.push(record);
+    }
+    return all.sort(recordOrder);
+  }
+
   #read(filter: (record: WeaveRecord) => boolean): WeaveRecord[] {
     const all: WeaveRecord[] = [];
     for (const stored of this.store.all2()) {
@@ -656,3 +716,15 @@ export class Replica {
 
 const pendingKey = (event: WeaveEvent): string => `${event.signer}#${event.seq}`;
 const wireItem = (event: EventV2, body: Json | undefined, proof?: WeaveEvent): WireItemV2 => ({ e: event, ...(body !== undefined ? { b: body } : {}), ...(proof ? { w: proof } : {}) });
+
+/** Put a record into a list in record order, after any it ties with (as taken in). */
+function insertInOrder(list: WeaveRecord[], record: WeaveRecord): void {
+  let lo = 0;
+  let hi = list.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (recordOrder(list[mid], record) <= 0) lo = mid + 1;
+    else hi = mid;
+  }
+  list.splice(lo, 0, record);
+}

@@ -14,7 +14,7 @@ import { machinePolicy } from './machine.ts';
 import { invitationMail, mailServer, sendMail } from './mail.ts';
 import { type ScimDirectory, type ScimRequest, type ScimResponse, emptyDirectory, findPerson, groupsOf, hashToken, newScimToken, scimHandle, startScimServer, tokenMatches } from './scim.ts';
 import { browserSignIn, claimsOf, delegatedToken, openInBrowser, refreshSignIn, signInNonce } from './signin.ts';
-import { kemKeyOf, mayDo } from '@weave/core';
+import { kemKeyOf, kindNames, mayDo } from '@weave/core';
 import { type StoredSpace } from './spacestore.ts';
 import { KIND_THEME } from './theme.ts';
 import { type Keystore, keystoresHere, moveHomeKey, readSecretJson, vaultOf, writeSecretJson } from './vault.ts';
@@ -130,7 +130,7 @@ export class Companies {
       lines.push(line(d.event.time, d.inner.kind, d.event.author, d.event.signer, d.inner.body, d.id));
     }
     // New keys: who rotated, which epoch (the boxes stay out).
-    for (const r of this.node.replica.events((e) => e.scope === scope && canonicalKind(e.kind) === KIND_REKEY && e.time >= since && e.time <= until)) {
+    for (const r of this.node.replica.select({ scope, kinds: kindNames(KIND_REKEY) }, (e) => e.time >= since && e.time <= until)) {
       lines.push(line(r.time, KIND_REKEY, r.author, r.signer, { epoch: (r.body as { epoch?: Json } | null)?.epoch ?? null }, r.id));
     }
     return lines.sort((a, b) => a.time.localeCompare(b.time));
@@ -688,7 +688,7 @@ export class Companies {
   #policies(): Map<Did, CompanyPolicy & { time: string; from?: Map<Did, number> }> {
     if (!this.policyCache) {
       this.policyCache = new Map();
-      for (const r of this.node.replica.events((e) => e.kind === KIND_ORG_POLICY && e.scope === 'public')) this.takePolicy(r);
+      for (const r of this.node.replica.select({ scope: 'public', kinds: [KIND_ORG_POLICY] })) this.takePolicy(r);
     }
     return this.policyCache;
   }

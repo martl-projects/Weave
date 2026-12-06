@@ -266,7 +266,7 @@ export class Forgetting {
     // space's key of that epoch (a copy of another space's body under our scope doesn't), and no event elsewhere points to it.
     const cipher = this.core.managed.cipher(space);
     const elsewhere = new Set(this.node.replica.events((r) => r.scope !== scope && isWireItemV2(r.wire)).map((r) => (r.wire as WireItemV2).e.body as string));
-    for (const r of this.node.replica.events((r) => r.scope === scope && r.class === 'content' && !r.missing)) {
+    for (const r of this.node.replica.select({ scope }, (r) => r.class === 'content' && !r.missing)) {
       if (!doomed.has(Number((r.body as { epoch?: unknown } | null)?.epoch)) || !isWireItemV2(r.wire)) continue;
       const hash = r.wire.e.body as string;
       if (elsewhere.has(hash) || !openIn(cipher, r)) continue;
