@@ -1533,7 +1533,8 @@ export class WeaveNode implements Backend {
   #writeNodeIndex(force = false): number {
     if (this.#isLinkedNode || this.#isLinkedBrowser) return 0;
     const spaces = this.#nodeSpaces();
-    if (!spaces.length && this.#nodeIndexHash === undefined && this.#selfBodies(KIND_NODE_INDEX).length) return 0;
+    // (Told to: it left its last space, and the list that named it must not stay the latest.)
+    if (!force && !spaces.length && this.#nodeIndexHash === undefined && this.#selfBodies(KIND_NODE_INDEX).length) return 0;
     // Which device wrote it: its own empty list doesn't hide another's that reached it later (Holding.recoverSpaces).
     const body = { spaces, by: this.identity.did };
     const hash = createHash('sha256').update(JSON.stringify(body)).digest('hex');
@@ -3714,6 +3715,11 @@ export class WeaveNode implements Backend {
   /** What membership sees of the node, and nothing more (membership.ts). */
   static membershipCore(n: WeaveNode): MembershipCore {
     return {
+      listSpaces: () => {
+        if (n.#isLinkedNode) return;
+        n.#holding.writeKeepIndex();
+        n.#writeNodeIndex(true);
+      },
       agentMay: n.#agentMay.bind(n),
       agentName: n.#agentName.bind(n),
       get agents() {

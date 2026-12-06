@@ -53,6 +53,24 @@ describe('leaving, handing over and closing', () => {
     expect(await names(martin, 'Synth friends')).toEqual(['Kofi', 'Lena', 'Martin']);
   });
 
+  // martl's iPhone test, 6.12.2026: "Kron" left "Hackernews", the app said so, and the group stayed in the list. The
+  // list of its spaces the device had written for its other devices still named the group, and the next round took
+  // from that list what the device "didn't have".
+  it('stays out of a space it left, after the rounds its node goes', async () => {
+    const martin = person('Martin');
+    const lena = person('Lena');
+    await martin.createGroup('Synth friends');
+    await lena.joinSpace(await martin.invite('Synth friends'));
+    syncAll([martin, lena]);
+    await lena.reconcile();
+    await lena.leave('Synth friends');
+    await lena.reconcile();
+    await lena.reconcile();
+    expect(await lena.spaces('group')).toEqual([]);
+    syncAll([martin, lena]);
+    expect(await names(martin, 'Synth friends')).toEqual(['Martin']);
+  });
+
   it('makes the owner hand over before leaving', async () => {
     const martin = person('Martin');
     const kofi = person('Kofi');

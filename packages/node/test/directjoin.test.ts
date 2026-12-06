@@ -121,10 +121,14 @@ describe('a group whose creator has no account at the storage node', { timeout: 
     expect(await kron.messages('Evening')).toEqual([]);
     expect((await martl.members('Evening')).map((m) => m.name)).toEqual(['martl']);
 
+    // The app shows the group, and what is said into it reaches nobody: it doesn't make the group joined.
+    await kron.say({ space: 'Evening', text: 'Hi' });
+
     // Its link no longer says "you are in already", and following it joins.
     expect(await kron.lookAtInvite((await linkOf(kron, made.link)))).toMatchObject({ standing: 'open' });
     await kron.followOnboardLink(made.link);
-    expect(await until(async () => (await kron.messages('Evening')).length === 1)).toBe(true);
+    expect(await until(async () => (await kron.messages('Evening')).length === 2)).toBe(true);
+    expect(await until(async () => (await martl.messages('Evening')).length === 2)).toBe(true);
     expect((await martl.members('Evening')).map((m) => m.name).sort()).toEqual(['Kron', 'martl']);
   });
 

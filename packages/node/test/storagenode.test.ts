@@ -285,6 +285,34 @@ describe('a storage node', { timeout: 60_000 }, () => {
     leave();
   });
 
+  // martl's iPhone test, 6.12.2026: a 56 MB video played from a phone whose only peer was its storage node. Some of the
+  // first chunks reached the storage node only after 70 s, a read gives up after 60, and two chunks never reached the phone.
+  it('plays a long video through, piece by piece, for a node whose only peer is its storage node', async () => {
+    const [martl, lena] = await group();
+    const { node, connect, places } = await start();
+    const account = createIdentity();
+    const client = await connect();
+    await client.register(account, node.invite());
+    await client.hold([heldOf(lena, 'Climb')], vouchOf(lena, client.holder));
+    const file = bigFile(martl, CHUNK * 120 + 5);
+    const leave = meet(places[0], martl);
+    const session = await client.sync(lena.replica, own(lena), undefined, lena.files);
+    await settle(300);
+    const size = file.bytes.length;
+    const got = createHash('sha256');
+    let slowest = 0;
+    for (let at = 0; at < size; at += CHUNK) {
+      const began = Date.now();
+      const to = Math.min(size, at + CHUNK) - 1;
+      got.update(await lena.files.read(file.ref, size, at, to));
+      slowest = Math.max(slowest, Date.now() - began);
+    }
+    expect(got.digest('hex')).toBe(hex(file.bytes));
+    expect(slowest).toBeLessThan(5000);
+    session.close();
+    leave();
+  }, 300_000);
+
   it('comes back after a restart with its accounts, their boxes and their places', async () => {
     const [, lena] = await group();
     const first = await start();

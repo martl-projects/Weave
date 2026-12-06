@@ -1,4 +1,4 @@
-import { type BoardRight, type Did, HISTORIES, KIND_SERVING, type HistorySetting, type Json, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_CLOSE, KIND_DECLINE, KIND_HANDOVER, KIND_HISTORY, KIND_INVITE, KIND_INVITE_CLOSE, KIND_JOIN, KIND_KNOCK, KIND_KNOCK_HANDLED, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_PROJECT_GROUP, KIND_REMOVE, KIND_RULE, KIND_SPACE_CREATE, KIND_VISITORS, SERVICE_PREFIX, type SpaceKind, type VisitorRule, WeaveError, type WeaveRecord, decodeInvite, decodeKnock, encodeInvite, encodeKnock, gift, inviteKeys, inviteRightsOf, isDid, isInviteLink, isKnockLink, joinProof, knockFor, mayDo, open, openKnock, parseVisitorRule, parseBlobRef, peekInvite, peekKnock, rekey, sealFor, spaceScope, spaceTopics } from '@weave/core';
+import { canonicalKind, type BoardRight, type Did, HISTORIES, KIND_SERVING, type HistorySetting, type Json, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_CLOSE, KIND_DECLINE, KIND_HANDOVER, KIND_HISTORY, KIND_INVITE, KIND_INVITE_CLOSE, KIND_JOIN, KIND_KNOCK, KIND_KNOCK_HANDLED, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_PROJECT_GROUP, KIND_REMOVE, KIND_RULE, KIND_SPACE_CREATE, KIND_VISITORS, SERVICE_PREFIX, type SpaceKind, type VisitorRule, WeaveError, type WeaveRecord, decodeInvite, decodeKnock, encodeInvite, encodeKnock, gift, inviteKeys, inviteRightsOf, isDid, isInviteLink, isKnockLink, joinProof, knockFor, mayDo, open, openKnock, parseVisitorRule, parseBlobRef, peekInvite, peekKnock, rekey, sealFor, spaceScope, spaceTopics } from '@weave/core';
 import { type Admission, type CommunityInfo, type InviteLook, type InviteOptions, type KnockInfo, type MemberInfo, type ProjectInfo, type SpaceInfo, noAgentError } from './backend.ts';
 import type { StoredSpace } from './spacestore.ts';
 import type { Recipient } from '@weave/core';
@@ -28,6 +28,8 @@ export interface MembershipCore {
   readonly companies: Companies;
   readonly encryptionKeyOf: (person: Did) => Did;
   readonly kernel: Kernel;
+  /** Write the lists of our spaces our devices take theirs from, now. */
+  listSpaces(): void;
   readonly managed: ManagedKeys;
   selfBodies(kind: string): Array<Record<string, unknown>>;
   readonly spaces: Map<string, StoredSpace>;
@@ -124,17 +126,17 @@ export class Membership {
   }
 
   /**
-   * A space kept here that we never joined: nothing of ours is written in it, and we aren't among its members. That is
-   * what a Weave closed between keeping a space and writing its join left behind (before the join was written first):
-   * the space was there, empty, for good, and its link said "you are already in". Such a space is joined again.
+   * A space kept here that we never joined: no join of ours is in it, and we aren't among its members. That is what a
+   * Weave closed between keeping a space and writing its join left behind (before the join was written first): the
+   * space was there, empty, for good, and its link said "you are already in". Such a space is joined again. Whatever
+   * else we wrote there doesn't make it joined: the app shows the space, and someone said "Hi" into it (6.12.2026).
    */
   joinUnfinished(id: string): boolean {
     const space = this.core.spaces.get(id);
     if (!space || space.kind === 'direct' || space.reader) return false;
     const me = this.node.identity.author;
     if (space.founder === me || this.core.kernel.state(space).members.has(me)) return false;
-    const scope = spaceScope(space);
-    return this.node.replica.events((r) => r.scope === scope && r.author === me).length === 0;
+    return !this.core.kernel.decodedIn(space.id).some((d) => d.event.author === me && canonicalKind(d.inner.kind) === KIND_JOIN);
   }
 
   async lookAtInvite(text: string): Promise<InviteLook> {
@@ -360,6 +362,9 @@ export class Membership {
     this.core.spaces.delete(space.id);
     this.core.kernel.invalidateDecoded();
     this.core.spaceStorage.remove(space.id);
+    // The lists of our spaces named it still, and the next round takes from them what this node "doesn't have": the
+    // space came back (martl's phone, 6.12.2026). They are written anew, without it.
+    this.core.listSpaces();
     this.core.kernel.announceNow();
     for (const topic of spaceTopics(space, 0)) await this.core.network?.leave(topic).catch(() => {});
   }
