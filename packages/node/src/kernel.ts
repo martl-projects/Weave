@@ -566,13 +566,18 @@ export class Kernel {
     const inside = this.core.companies.insideOnly();
     if (inside) throw new Error(inside);
     const space: StoredSpace = { ...newSpace(kind, name.trim(), this.node.identity.author), entry: { topics: [], bootstrap: [] } };
-    await this.addSpace(space);
-    this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(space), { kind: KIND_SPACE_CREATE, body: { name: space.name, ...extra } }));
+    await this.addSpace(space, () => this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(space), { kind: KIND_SPACE_CREATE, body: { name: space.name, ...extra } })));
     return space;
   }
 
-  async addSpace(space: StoredSpace): Promise<void> {
+  /**
+   * Keep a space and go to its meeting points. `first`: what is written into it at once (its creation, our join), before
+   * the network is waited for. Going to a meeting point waits until the DHT has it, and where the DHT can't be reached
+   * that takes long: a phone on a mobile network was closed meanwhile (6.12.2026), and held a group it had never joined.
+   */
+  async addSpace(space: StoredSpace, first?: () => void): Promise<void> {
     this.saveSpace(space);
+    first?.();
     if (this.core.network) await Promise.all([...this.core.meetingTopics(space), ...space.entry.topics].map((t) => this.core.network!.join(t, { announce: !this.core.looksOnly(t) })));
   }
 

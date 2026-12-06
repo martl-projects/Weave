@@ -197,6 +197,8 @@ export interface OnboardCore {
   encryptionKey(): Did;
   /** A box opened, if it's ours. */
   openBox(box: unknown): Json | undefined;
+  /** A space kept here that was never joined (Membership.joinUnfinished). */
+  joinUnfinished(space: string): boolean;
 }
 
 export class Onboarding {
@@ -439,7 +441,8 @@ export class Onboarding {
     for (const step of plan.steps) {
       if (step.do === 'contact') await this.#node.addContact(step.link).catch(() => {});
       else if (step.do === 'join') {
-        const mine = (await this.#node.spaces()).find((s) => s.id === step.space.id);
+        // A space kept and never joined (a Weave closed in the middle of joining) is joined now.
+        const mine = (await this.#node.spaces()).find((s) => s.id === step.space.id && !this.#core.joinUnfinished(s.id));
         const space = mine ?? (await this.#node.joinSpace(step.link));
         joined.push(space);
         // Friends: our contact link, for the creator alone, where they'll look for it.

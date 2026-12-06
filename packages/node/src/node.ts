@@ -952,6 +952,7 @@ export class WeaveNode implements Backend {
       return stored ? this.#kernel.decodedIn(stored.id).filter((d) => d.inner.kind === kind && d.inner.body && typeof d.inner.body === 'object').map((d) => ({ author: d.event.author, body: d.inner.body as Record<string, unknown> })) : [];
     },
     boxFor: (key, value) => boxTo(key, value) as unknown as Json,
+    joinUnfinished: (space) => this.#membership.joinUnfinished(space),
     encryptionKey: () => this.#encryptionKeyOf(this.identity.author),
     openBox: (box) =>
       this.#tryOpen((me) => {

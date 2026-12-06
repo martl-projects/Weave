@@ -139,7 +139,13 @@ export class Own {
       // The key the app keeps in the phone's keystore seals the home's key; without one the home says it isn't protected.
       const deviceKey = typeof message.deviceKey === 'string' ? new Uint8Array(Buffer.from(message.deviceKey, 'base64')) : undefined;
       useDeviceKey('keychain', deviceKey?.length === 32 ? deviceKey : undefined);
-      if (existsSync(resolveHome(this.#dir).identity)) this.#adopt(WeaveNode.open(this.#dir, { keepEvents: true }));
+      if (existsSync(resolveHome(this.#dir).identity)) {
+        // How long the account took to open and how much of the log it holds, where a phone's log is read.
+        const began = Date.now();
+        const node = WeaveNode.open(this.#dir, { keepEvents: true });
+        console.log(`weave: the account opened in ${Date.now() - began} ms, with ${node.replica.events().length} events held`);
+        this.#adopt(node);
+      }
       return;
     }
     const dir = this.#dir;

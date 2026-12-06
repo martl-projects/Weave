@@ -118,9 +118,23 @@ export class Membership {
 
   async joinSpace(text: string, note?: string): Promise<SpaceInfo> {
     if (isKnockLink(text)) return this.#knock(text, note ?? '');
-    const { space, invite, proof } = await this.takeInvite(text);
-    this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(space), { kind: KIND_JOIN, body: { invite, ...(proof ? { proof } : {}) } }));
+    // The join is written as soon as the space is kept, before its meeting points are gone to (kernel.addSpace).
+    const { space } = await this.takeInvite(text, (taken) => this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(taken.space), { kind: KIND_JOIN, body: { invite: taken.invite, ...(taken.proof ? { proof: taken.proof } : {}) } })));
     return this.core.kernel.spaceInfo(space);
+  }
+
+  /**
+   * A space kept here that we never joined: nothing of ours is written in it, and we aren't among its members. That is
+   * what a Weave closed between keeping a space and writing its join left behind (before the join was written first):
+   * the space was there, empty, for good, and its link said "you are already in". Such a space is joined again.
+   */
+  joinUnfinished(id: string): boolean {
+    const space = this.core.spaces.get(id);
+    if (!space || space.kind === 'direct' || space.reader) return false;
+    const me = this.node.identity.author;
+    if (space.founder === me || this.core.kernel.state(space).members.has(me)) return false;
+    const scope = spaceScope(space);
+    return this.node.replica.events((r) => r.scope === scope && r.author === me).length === 0;
   }
 
   async lookAtInvite(text: string): Promise<InviteLook> {
@@ -147,7 +161,7 @@ export class Membership {
     if (parsed.inviter === me) return { ...look, standing: 'mine', ...(state ? { members: state.members.size } : {}) };
     // In already: we hold its keys and weren't removed (a join written here counts before the invite it cites has synced).
     // Removed and asked back with a new link: open, as takeInvite takes it.
-    if (state && (state.members.has(me) || !state.removed.has(me))) return { ...look, standing: 'member', members: state.members.size };
+    if (state && (state.members.has(me) || !state.removed.has(me)) && !this.joinUnfinished(parsed.space.id)) return { ...look, standing: 'member', members: state.members.size };
     if (knock && this.core.selfBodies(KIND_KNOCK_PENDING).some((b) => b.space === parsed.space.id && b.inviter === parsed.inviter)) return { ...look, standing: 'waiting' };
     if (!knock && typeof parsed.key !== 'string') return { ...look, standing: 'old', problem: 'this link was made by an older Weave and no longer works: ask for a new one' };
     if (Date.parse(parsed.expires) < this.node.clock()) return { ...look, standing: 'expired', problem: 'this link has expired: ask for a new one' };
@@ -156,26 +170,33 @@ export class Membership {
     return look;
   }
 
-  /** An invite's space and keys, kept here; the join itself is written by the caller. */
-  async takeInvite(text: string): Promise<{ space: StoredSpace; invite: string; proof?: string }> {
+  /**
+   * An invite's space and keys, kept here. The join itself is the caller's: written in `join`, at once when the space is
+   * kept (before its meeting points are gone to), or later by whoever has to wait for something first (a company's key).
+   */
+  async takeInvite(text: string, join?: (taken: { space: StoredSpace; invite: string; proof?: string }) => void): Promise<{ space: StoredSpace; invite: string; proof?: string }> {
     const invite = decodeInvite(text);
     const held = this.core.spaces.get(invite.space.id);
     if (held) {
       // Removed, and asked back with a new link (_Ak3UUmp): the space as it is now, keys added to the ones we kept.
+      // Or kept and never joined (joinUnfinished): the same, with this link's join.
       const state = this.core.kernel.state(held);
-      if (!state.removed.has(this.node.identity.author) || state.members.has(this.node.identity.author)) throw new WeaveError('daemon.join.already', { space: invite.space.name }, `you are already in ${invite.space.name}`);
+      if ((!state.removed.has(this.node.identity.author) || state.members.has(this.node.identity.author)) && !this.joinUnfinished(held.id)) throw new WeaveError('daemon.join.already', { space: invite.space.name }, `you are already in ${invite.space.name}`);
       for (const [epoch, key] of Object.entries(invite.space.keys)) if (!held.keys[epoch]) held.keys[epoch] = key;
       held.via = invite.inviter;
       if (invite.boards) for (const [board, epochs] of Object.entries(invite.boards)) held.boards = { ...held.boards, [board]: { ...held.boards?.[board], ...epochs } };
       this.core.kernel.saveSpace(held);
-      return { space: held, invite: invite.invite, ...(invite.key ? { proof: joinProof(invite.key, spaceScope(held), this.node.identity.author) } : {}) };
+      const taken = { space: held, invite: invite.invite, ...(invite.key ? { proof: joinProof(invite.key, spaceScope(held), this.node.identity.author) } : {}) };
+      join?.(taken);
+      return taken;
     }
     const inside = this.core.companies.insideOnly(invite.space.founder);
     if (inside) throw new Error(inside);
     this.core.kernel.adoptBootstrap(invite.entry);
     const space: StoredSpace = { ...invite.space, entry: invite.entry, via: invite.inviter, ...(invite.boards ? { boards: invite.boards } : {}) };
-    await this.core.kernel.addSpace(space);
-    return { space, invite: invite.invite, ...(invite.key ? { proof: joinProof(invite.key, spaceScope(space), this.node.identity.author) } : {}) };
+    const taken = { space, invite: invite.invite, ...(invite.key ? { proof: joinProof(invite.key, spaceScope(space), this.node.identity.author) } : {}) };
+    await this.core.kernel.addSpace(space, join && (() => join(taken)));
+    return taken;
   }
 
   /** Ask to be let in with a link that needs the inviter's OK. */
