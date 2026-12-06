@@ -380,8 +380,10 @@ export class People {
     const contact = decodeContact(link);
     if (contact.did === this.node.identity.author) throw new Error("that's your own contact link");
     this.core.adoptBootstrap(contact.entry);
-    // Their meeting point, looked up only (a link from before meeting points names their DID there instead).
-    for (const topic of new Set(contact.entry.topics)) await this.node.join(topic);
+    // Their meeting point, looked up only (a link from before meeting points names their DID there instead). Not waited
+    // for: the lookup returns when the DHT answered, which takes long where it can't be reached (a mobile network),
+    // and the contact is added without it.
+    for (const topic of new Set(contact.entry.topics)) void this.node.join(topic).catch(() => {});
     const meet = meetSecretOf(contact.entry) && contact.entry.meet;
     // Kept with the contact: holding it is how their node lets us in. A newer link of someone we have brings it.
     if (!this.contacts().has(contact.did) || (meet && !this.core.selfBodies(KIND_CONTACT).some((b) => b.did === contact.did && b.meet === meet))) {

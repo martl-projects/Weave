@@ -574,11 +574,16 @@ export class Kernel {
    * Keep a space and go to its meeting points. `first`: what is written into it at once (its creation, our join), before
    * the network is waited for. Going to a meeting point waits until the DHT has it, and where the DHT can't be reached
    * that takes long: a phone on a mobile network was closed meanwhile (6.12.2026), and held a group it had never joined.
+   * `wait: false`: the meeting points are gone to in the background (someone followed a link: nothing of theirs needs
+   * the DHT's answer, and the app that asked shouldn't hang on it).
    */
-  async addSpace(space: StoredSpace, first?: () => void): Promise<void> {
+  async addSpace(space: StoredSpace, first?: () => void, wait = true): Promise<void> {
     this.saveSpace(space);
     first?.();
-    if (this.core.network) await Promise.all([...this.core.meetingTopics(space), ...space.entry.topics].map((t) => this.core.network!.join(t, { announce: !this.core.looksOnly(t) })));
+    if (!this.core.network) return;
+    const there = Promise.all([...this.core.meetingTopics(space), ...space.entry.topics].map((t) => this.core.network!.join(t, { announce: !this.core.looksOnly(t) })));
+    if (wait) await there;
+    else there.catch(() => {});
   }
 
   saveSpace(space: StoredSpace): void {

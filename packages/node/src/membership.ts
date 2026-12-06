@@ -195,7 +195,8 @@ export class Membership {
     this.core.kernel.adoptBootstrap(invite.entry);
     const space: StoredSpace = { ...invite.space, entry: invite.entry, via: invite.inviter, ...(invite.boards ? { boards: invite.boards } : {}) };
     const taken = { space, invite: invite.invite, ...(invite.key ? { proof: joinProof(invite.key, spaceScope(space), this.node.identity.author) } : {}) };
-    await this.core.kernel.addSpace(space, join && (() => join(taken)));
+    // With a join to write, the link is followed once it is written: the meeting points aren't waited for.
+    await this.core.kernel.addSpace(space, join && (() => join(taken)), !join);
     return taken;
   }
 

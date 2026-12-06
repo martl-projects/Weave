@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import createTestnet, { type Testnet } from 'hyperdht/testnet.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { SwarmNode } from '@weave/net';
 import { closeOpenStores, loadConfig, PlanStore, resolveHome, saveConfig, StorageNode, storageServer, swarmNetwork, WeaveNode } from '../src/index.ts';
 
 /*
@@ -125,5 +126,32 @@ describe('a group whose creator has no account at the storage node', { timeout: 
     await kron.followOnboardLink(made.link);
     expect(await until(async () => (await kron.messages('Evening')).length === 1)).toBe(true);
     expect((await martl.members('Evening')).map((m) => m.name).sort()).toEqual(['Kron', 'martl']);
+  });
+
+  it("follows a link without waiting for the DHT's answer at its meeting points", async () => {
+    const martl = person('martl');
+    await martl.createGroup('Morning');
+    await martl.say({ space: 'Morning', text: 'Hi everyone' });
+    PlanStore.allowIn(storageDir, martl.identity.did);
+    await martl.goOnline();
+    const made = await martl.createOnboardLink({ target: { kind: 'space', space: 'Morning' }, page });
+
+    // A mobile network, where the DHT can't be reached: going to a meeting point never comes back there.
+    const kron = person('Kron', { holdAtLinks: true });
+    await kron.goOnline();
+    const join = SwarmNode.prototype.join;
+    SwarmNode.prototype.join = function (this: SwarmNode, ...args: Parameters<SwarmNode['join']>) {
+      if (this.replica !== kron.replica) return join.apply(this, args);
+      void join.apply(this, args).catch(() => {});
+      return new Promise<void>(() => {});
+    };
+    try {
+      const followed = await Promise.race([kron.followOnboardLink(made.link).then(() => 'followed'), new Promise((resolve) => setTimeout(() => resolve('still waiting'), 15_000))]);
+      expect(followed).toBe('followed');
+    } finally {
+      SwarmNode.prototype.join = join;
+    }
+    expect(await until(async () => (await kron.messages('Morning')).length === 1)).toBe(true);
+    expect((await martl.members('Morning')).map((m) => m.name).sort()).toEqual(['Kron', 'martl']);
   });
 });
