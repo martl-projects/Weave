@@ -814,12 +814,17 @@ export class Kernel {
    * A control event from a peer that holds only an older key of a space: taken only if it's a join with an invite this
    * space made (a join that reached us after our newer key). Whoever's behind may also be someone removed: nothing
    * else of theirs counts here, and control events aren't rate-limited.
+   *
+   * And their leave: it takes nobody but its author out, and someone's control events come one after the other. Refused,
+   * it kept everything behind it out, the join they came back with too (someone who left twice, the second time after
+   * our newer key, stayed out for good: martl's phone, 6.12.2026).
    */
   #joinFromBehind(item: WireItemV2): boolean {
     const scope = parseScope(item.e.space);
     const space = scope && this.core.spaces.get(scope.id);
     if (!space) return false;
     const d = this.decode(recordOfV2(canonicalIdV2(item.e), item.e, item.b));
+    if (d && canonicalKind(d.inner.kind) === KIND_LEAVE) return true;
     if (!d || canonicalKind(d.inner.kind) !== KIND_JOIN) return false;
     const invite = (d.inner.body as { invite?: unknown } | null)?.invite;
     return typeof invite === 'string' && this.decodedIn(space.id).some((x) => canonicalKind(x.inner.kind) === KIND_INVITE && (x.inner.body as { invite?: unknown } | null)?.invite === invite);

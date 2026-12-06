@@ -8,6 +8,7 @@ import { Socket as BareSocket } from 'bare-ws';
 
 interface Stream {
   on(event: 'open' | 'close', listener: () => void): Stream;
+  on(event: 'data', listener: (data: Uint8Array) => void): Stream;
   on(event: 'error', listener: (error: Error) => void): Stream;
   on(event: 'message', listener: (data: Uint8Array, binary: boolean) => void): Stream;
   write(data: string | Uint8Array): boolean;
@@ -36,6 +37,11 @@ export class WebSocket {
         this.#emit({ type: 'open' });
       })
       .on('message', (data, binary) => this.#emit({ type: 'message', data: binary ? data : Buffer.from(data).toString('utf8') }))
+      // bare-ws also puts every message on its stream, and stops reading the connection when nobody takes them from
+      // there (after one message of a video's size, for good): the storage node's line stood still, and a video from a
+      // phone's storage node came a chunk per start of the app (martl's iPhone, 6.12.2026). Taken, and dropped: they
+      // went to "message" above.
+      .on('data', () => {})
       .on('error', (error) => this.#emit({ type: 'error', error }))
       .on('close', () => {
         this.readyState = WebSocket.CLOSED;

@@ -2,6 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
+import { duplexPair, PeerSession2 } from '@weave/net';
 import { WeaveNode, closeOpenStores } from '../src/index.ts';
 
 const dirs: string[] = [];
@@ -69,6 +70,59 @@ describe('leaving, handing over and closing', () => {
     expect(await lena.spaces('group')).toEqual([]);
     syncAll([martin, lena]);
     expect(await names(martin, 'Synth friends')).toEqual(['Martin']);
+  });
+
+  // martl's iPhone test, 6.12.2026: "Kron" left "Hackernews" twice in a row (the group had come back after the first
+  // time), then joined again with the link. martl's computer had changed the key after the first leave, and from
+  // someone who holds only an older key it took nothing but a join: the second leave wasn't one, Kron's events come
+  // one after the other, and the join behind it never got through. Kron stayed out for good.
+  it('takes someone back whose second leave came after the key had changed', async () => {
+    const martin = person('Martin');
+    const lena = person('Lena');
+    const kofi = person('Kofi');
+    /** The two meet as on the network: only what a session lets through. */
+    const meet = async (a: WeaveNode, b: WeaveNode, meanwhile?: () => Promise<unknown>) => {
+      const [sa, sb] = duplexPair();
+      const left = new PeerSession2(a.replica, sa, { access: a.sessionAccess() });
+      const right = new PeerSession2(b.replica, sb, { access: b.sessionAccess() });
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      // What is written while the two are connected goes over at once (a leave: afterwards the space is gone here).
+      if (meanwhile) await meanwhile();
+      if (meanwhile) await new Promise((resolve) => setTimeout(resolve, 600));
+      left.close();
+      right.close();
+    };
+    await martin.createGroup('Synth friends');
+    await kofi.joinSpace(await martin.invite('Synth friends'));
+    const link = await martin.invite('Synth friends');
+    await lena.joinSpace(link);
+    await meet(martin, lena);
+    await meet(martin, kofi);
+    expect(await names(martin, 'Synth friends')).toEqual(['Kofi', 'Lena', 'Martin']);
+
+    // She leaves and her node keeps the group all the same (what the lists of her spaces did); she leaves again.
+    const scope = `group:${(await martin.spaces('group'))[0].id}`;
+    await meet(martin, lena, () => lena.leave('Synth friends'));
+    await martin.reconcile();
+    expect(await names(martin, 'Synth friends')).toEqual(['Kofi', 'Martin']);
+    // The group again, with the keys of the link, and no join written (a Weave closed in the middle of joining).
+    const guard = lena.replica.writeGuard;
+    lena.replica.writeGuard = (fields) => {
+      if (fields.scope === scope) throw new Error('closed');
+      guard?.(fields);
+    };
+    await expect(lena.joinSpace(await martin.invite('Synth friends'))).rejects.toThrow('closed');
+    lena.replica.writeGuard = guard;
+    await lena.leave('Synth friends');
+
+    await lena.joinSpace(await martin.invite('Synth friends'));
+    await meet(martin, lena);
+    await martin.reconcile();
+    await meet(martin, lena);
+    expect(await names(martin, 'Synth friends')).toEqual(['Kofi', 'Lena', 'Martin']);
+    await martin.say({ space: 'Synth friends', text: 'welcome back' });
+    await meet(martin, lena);
+    expect((await lena.messages('Synth friends')).map((m) => m.text)).toContain('welcome back');
   });
 
   it('makes the owner hand over before leaving', async () => {
