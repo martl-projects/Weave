@@ -62,6 +62,8 @@ function RuleRow({ id, label, rule, canSet, onSave }: { id: string; label: strin
   const listed = kinds.split(',').map((k) => k.trim()).filter(Boolean);
   const changed = listed.join(',') !== (rule.kinds ?? []).join(',');
   const save = (who: VisitorRule['who']) => onSave({ who, ...(listed.length ? { kinds: listed } : {}) });
+  // Which kinds: a finer rule, out of the way until asked for (or already set).
+  const [finer, setFiner] = useState(!!rule.kinds?.length);
   return (
     <div className="field-row">
       <label className="small" htmlFor={`who-${id}`} style={{ minWidth: '5em' }}>
@@ -74,7 +76,12 @@ function RuleRow({ id, label, rule, canSet, onSave }: { id: string; label: strin
           </option>
         ))}
       </select>
-      {rule.who !== 'nobody' && (
+      {rule.who !== 'nobody' && !finer && canSet && (
+        <button className="small-btn" onClick={() => setFiner(true)}>
+          {t('visitors.finer')}
+        </button>
+      )}
+      {rule.who !== 'nobody' && finer && (
         <>
           <input className="grow" disabled={!canSet} placeholder={t('visitors.kinds.placeholder')} value={kinds} onChange={(e) => setKinds(e.target.value)} aria-label={t('visitors.kinds.label', { who: label.toLowerCase() })} title={t('visitors.kinds.title')} />
           {canSet && changed && <AsyncButton onClick={() => save(rule.who)}>{t('button.save')}</AsyncButton>}

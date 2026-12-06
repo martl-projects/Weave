@@ -1091,10 +1091,9 @@ export function ProjectSettings({ project, spaces, members, meDid, tab: asked }:
           <SpacePhotoSettings space={project} members={members} canSet={info.maintainer} />
           <NewcomerHistory space={project} canSet={info.maintainer} />
           <WhoHolds space={project} canSet={info.maintainer} />
-          <ReleaseKeeping project={project} />
           {info.maintainer && <LensGuests project={project} />}
-          <OnlyOnComputers space={project} />
           <VisitorsSettings space={project} canSet={info.maintainer} />
+          <ThisDevice space={project} />
         </>
       )}
       {tab === 'payments' && <PaymentsSettings project={project} spaces={spaces} />}
@@ -1230,13 +1229,42 @@ export function OnlyOnComputers({ space }: { space: SpaceInfo }) {
       <legend>{t('devicesonly.legend')}</legend>
       <div className="field-row">
         <input id={`devices-only-${space.id}`} type="checkbox" checked={!!space.devicesOnly} onChange={(e) => void set(e.target.checked)} />
-        <label htmlFor={`devices-only-${space.id}`}>
-          <b>{t('devicesonly.label')}</b>
-        </label>
-        <Info>{t('devicesonly.more')}</Info>
+        <label htmlFor={`devices-only-${space.id}`}>{t('devicesonly.what')}</label>
       </div>
-      <p className="small muted">{t('devicesonly.what')}</p>
+      <p className="small muted">{t('devicesonly.more')}</p>
     </fieldset>
+  );
+}
+
+/**
+ * This device's own address: found at the space's meeting points (it announces itself there), or not (it only looks
+ * them up, connecting out). Nothing else changes: it reads, writes and syncs with whom it's connected, both ways.
+ */
+function HiddenAddress({ space }: { space: SpaceInfo }) {
+  const { t } = useTexts();
+  const set = (on: boolean) => attempt(() => api('setQuiet', { space: space.id, on }).then(bump), t(on ? 'serving.quiet.on' : 'serving.quiet.off', { space: space.name }));
+  return (
+    <fieldset>
+      <legend>{t('serving.quiet.legend')}</legend>
+      <div className="field-row">
+        <input id={`quiet-${space.id}`} type="checkbox" checked={!!space.quiet} onChange={(e) => void set(e.target.checked)} />
+        <label htmlFor={`quiet-${space.id}`}>{t('serving.quiet')}</label>
+      </div>
+      <p className="small muted">{t('serving.quiet.more')}</p>
+    </fieldset>
+  );
+}
+
+/** What this device alone decides for a space (the others aren't told): under a heading of their own. */
+export function ThisDevice({ space }: { space: SpaceInfo }) {
+  const { t } = useTexts();
+  return (
+    <>
+      <h3 className="settings-sub">{t('settings.this.device')}</h3>
+      {space.kind === 'project' && <ReleaseKeeping project={space} />}
+      <HiddenAddress space={space} />
+      <OnlyOnComputers space={space} />
+    </>
   );
 }
 
@@ -1245,14 +1273,14 @@ export function OnlyOnComputers({ space }: { space: SpaceInfo }) {
 const megabytes = (bytes: number) => (bytes < 100_000 ? `${Math.max(1, Math.round(bytes / 1000))} KB` : `${(bytes / 1_000_000).toFixed(bytes < 10_000_000 ? 1 : 0)} MB`);
 
 /** A picture in a line: who has it, where it goes, who gets it. A step crossed out is off, or left out. */
-export function Picto({ steps }: { steps: Array<{ icon: Parameters<typeof Icon>[0]['name']; label: string; off?: boolean }> }) {
+export function Picto({ steps }: { steps: Array<{ icon?: Parameters<typeof Icon>[0]['name']; picture?: ReactNode; label: string; off?: boolean }> }) {
   return (
     <div className="picto" aria-hidden="true">
       {steps.map((s, i) => (
         <span key={i} className="picto-pair">
           {i > 0 && <span className="picto-arrow">→</span>}
           <span className={s.off ? 'picto-step off' : 'picto-step'}>
-            <Icon name={s.icon} size={32} />
+            {s.picture ?? (s.icon && <Icon name={s.icon} size={32} />)}
             <span className="small">{s.label}</span>
           </span>
         </span>
@@ -1265,10 +1293,10 @@ export function Picto({ steps }: { steps: Array<{ icon: Parameters<typeof Icon>[
 const hostedAt = (info: ReleaseKeepingInfo) => (info.heldAt ? new URL(info.heldAt).host : undefined);
 
 /** The picture of hosting releases: the release, then this computer or the storage node, then the others. */
-function KeepPicto({ info, name }: { info: ReleaseKeepingInfo; name: string }) {
+function KeepPicto({ info, project, name }: { info: ReleaseKeepingInfo; project: SpaceInfo; name: string }) {
   const { t } = useTexts();
   const host = hostedAt(info);
-  return <Picto steps={[{ icon: 'box', label: name }, host ? { icon: 'database', label: host } : { icon: 'home', label: t('keep.pic.computer') }, { icon: 'users', label: t('keep.pic.others') }]} />;
+  return <Picto steps={[{ picture: <ProjectIcon id={project.id} {...(project.icon ? { icon: project.icon } : {})} size={32} />, label: name }, host ? { icon: 'database', label: host } : { icon: 'home', label: t('keep.pic.computer') }, { icon: 'users', label: t('keep.pic.others') }]} />;
 }
 
 /**
@@ -1286,7 +1314,7 @@ export function KeepReleasesAsk({ project }: { project: SpaceInfo }) {
     <div className="notice keep-ask">
       <span className="grow">{t(host ? 'keep.ask.node' : 'keep.ask', { name: `${latest.name} ${latest.tag}`, size: megabytes(data.latestBytes), host: host ?? '' })}</span>
       <Info>
-        <KeepPicto info={data} name={latest.name} />
+        <KeepPicto info={data} project={project} name={latest.name} />
         {t(host ? 'keep.why.node' : 'keep.why')}
       </Info>
       <AsyncButton onClick={() => set('latest')}>{t('keep.ask.yes')}</AsyncButton>
@@ -1307,7 +1335,7 @@ export function ReleaseKeeping({ project }: { project: SpaceInfo }) {
   return (
     <fieldset>
       <legend>{t(host ? 'keep.legend.node' : 'keep.legend')}</legend>
-      <KeepPicto info={data} name={data.releases[0].name} />
+      <KeepPicto info={data} project={project} name={data.releases[0].name} />
       <div className="choices">
         {(['off', 'latest', 'all'] as const).map((keep) => (
           <span key={keep}>
@@ -1322,8 +1350,8 @@ export function ReleaseKeeping({ project }: { project: SpaceInfo }) {
       <p className="small muted">{t(host ? 'keep.why.node' : 'keep.why')}</p>
       <ul className="plain small">
         {data.releases.map((r) => (
-          <li key={r.id} title={t(r.here ? 'keep.here' : r.kept ? 'keep.coming' : 'keep.not.here')}>
-            {r.here ? <Icon name="check" /> : r.kept ? <Icon name="download" /> : <span className="muted">–</span>} {r.name} {r.tag} · {megabytes(r.bytes)}
+          <li key={r.id}>
+            {r.name} {r.tag} · {megabytes(r.bytes)} · <span className={r.here ? '' : 'muted'}>{t(r.here ? 'keep.here' : r.kept ? 'keep.coming' : 'keep.not.here')}</span>
             {r.mine && <span className="muted"> · {t('keep.mine')}</span>}
           </li>
         ))}
@@ -1379,7 +1407,6 @@ function LensGuests({ project }: { project: SpaceInfo }) {
 export function WhoHolds({ space, canSet }: { space: SpaceInfo; canSet: boolean }) {
   const { t } = useTexts();
   const set = (who: 'everyone' | 'maintainers') => attempt(() => api('setServing', { space: space.id, who }).then(bump), t(`serving.set.${who}`, { space: space.name }));
-  const quiet = (on: boolean) => attempt(() => api('setQuiet', { space: space.id, on }).then(bump), t(on ? 'serving.quiet.on' : 'serving.quiet.off', { space: space.name }));
   const current = space.serving ?? 'everyone';
   return (
     <fieldset>
@@ -1396,13 +1423,6 @@ export function WhoHolds({ space, canSet }: { space: SpaceInfo; canSet: boolean 
         </div>
       ))}
       {current === 'maintainers' && <p className="small muted">{t('serving.maintainers.price')}</p>}
-      <div className="field-row">
-        <input id={`quiet-${space.id}`} type="checkbox" checked={!!space.quiet} onChange={(e) => void quiet(e.target.checked)} />
-        <label htmlFor={`quiet-${space.id}`}>
-          <b>{t('serving.quiet')}</b>
-        </label>
-        <Info>{t('serving.quiet.more')}</Info>
-      </div>
     </fieldset>
   );
 }
@@ -1519,8 +1539,8 @@ export function GroupSettings({ group, members, meDid }: { group: SpaceInfo; mem
       <SpacePhotoSettings space={group} members={members} canSet={group.founder === meDid} />
       <NewcomerHistory space={group} canSet={group.founder === meDid} />
       <WhoHolds space={group} canSet={group.founder === meDid} />
-      <OnlyOnComputers space={group} />
       <VisitorsSettings space={group} canSet={group.founder === meDid} />
+      <ThisDevice space={group} />
       <SpaceOwnership space={group} members={members} meDid={meDid} canClose={group.founder === meDid} />
     </Page>
   );
@@ -1637,8 +1657,8 @@ export function CommunityAbout({ community, members, meDid }: { community: Space
       <SpacePhotoSettings space={community} members={members} canSet={info.moderator} />
       <NewcomerHistory space={community} canSet={info.moderator} />
       <WhoHolds space={community} canSet={info.moderator} />
-      <OnlyOnComputers space={community} />
       <VisitorsSettings space={community} canSet={info.moderator} />
+      <ThisDevice space={community} />
       <SpaceOwnership space={community} members={members} meDid={meDid} canClose={info.moderator} />
     </Page>
   );
