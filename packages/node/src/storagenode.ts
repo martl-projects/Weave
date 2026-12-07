@@ -331,7 +331,9 @@ export class StorageNode {
     for (const hash of Object.keys(file.boxes)) this.#boxes.set(hash, file.id);
     for (const address of Object.keys(file.push ?? {})) this.#pushes.set(address, file.id);
     this.measure(file.id);
-    if (!account.over) await joinAll(account.network, topicsOf(file.spaces));
+    // Not waited for: with every account's meeting points one after the other, a storage node took no browser or
+    // phone for three and a half minutes after it started (24 accounts, 7.12.2026).
+    if (!account.over) void joinAll(account.network, topicsOf(file.spaces)).catch(() => {});
     return account;
   }
 
@@ -755,12 +757,14 @@ export class StorageNode {
       for (const space of Object.keys(account.file.guests)) if (!spaces.some((s) => s.space === space)) delete account.file.guests[space];
     }
     this.#save(account);
-    if (!account.over) {
-      for (const topic of before.keys()) if (!after.has(topic)) await account.network.leave(topic).catch(() => {});
-      for (const [topic, announce] of after) if (before.get(topic) !== announce) await account.network.join(topic, announce ? undefined : { announce: false }).catch(() => {});
-    }
+    // The peers it has hear at once, before the DHT has it at the new meeting points: that takes seconds each, and a
+    // phone that joined a group waited ten of them for what its storage node was already connected to (7.12.2026).
     account.network.announce();
     for (const session of account.sessions) session.announce();
+    if (!account.over) {
+      for (const topic of before.keys()) if (!after.has(topic)) void account.network.leave(topic).catch(() => {});
+      for (const [topic, announce] of after) if (before.get(topic) !== announce) void account.network.join(topic, announce ? undefined : { announce: false }).catch(() => {});
+    }
   }
 
   async #delete(account: Account): Promise<void> {

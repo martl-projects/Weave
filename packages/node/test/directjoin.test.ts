@@ -169,19 +169,30 @@ describe('a group whose creator has no account at the storage node', { timeout: 
     PlanStore.allowIn(storageDir, martl.identity.did);
     await martl.goOnline();
     const made = await martl.createOnboardLink({ target: { kind: 'space', space: 'Noon' }, page });
+    // The two know each other from a group before: Kron's storage node and martl's computer are connected already.
+    await martl.createGroup('Before noon');
+    const before = await martl.createOnboardLink({ target: { kind: 'space', space: 'Before noon' }, page });
 
     const kron = person('Kron', { holdAtLinks: true });
     const join = SwarmNode.prototype.join;
-    SwarmNode.prototype.join = function (this: SwarmNode, ...args: Parameters<SwarmNode['join']>) {
-      return this.replica === kron.replica ? Promise.resolve() : join.apply(this, args);
+    // From then on the DHT takes its seconds, as the real one does, for the storage node to be at a new meeting point:
+    // the peers it has already hear of the group without waiting for that (ten seconds on the phone, 7.12.2026).
+    let slow = false;
+    SwarmNode.prototype.join = async function (this: SwarmNode, ...args: Parameters<SwarmNode['join']>) {
+      if (this.replica === kron.replica) return;
+      if (slow && this.replica !== martl.replica) await new Promise((resolve) => setTimeout(resolve, 5000));
+      return join.apply(this, args);
     };
     // Both do by themselves what a running Weave does; martl's computer the moment something arrives (the new key is
     // made before anything else of the group went to the newcomer).
     const stops = [keepReconciling(martl), keepReconciling(kron), martl.replica.onAppend(() => void martl.reconcile().catch(() => {}))];
     try {
       await kron.goOnline();
+      await kron.followOnboardLink(before.link);
+      expect(await until(async () => (await martl.members('Before noon')).length === 2 && (await kron.spaces()).find((s) => s.name === 'Before noon')!.epoch > 0)).toBe(true);
+      slow = true;
       await kron.followOnboardLink(made.link);
-      expect(await until(async () => (await kron.messages('Noon')).length === 1, 20_000)).toBe(true);
+      expect(await until(async () => (await kron.messages('Noon')).length === 1, 4000)).toBe(true);
       expect(await until(async () => (await martl.spaces()).find((s) => s.name === 'Noon')!.epoch > 0, 20_000)).toBe(true);
       await martl.say({ space: 'Noon', text: 'welcome' });
       expect(await until(async () => (await kron.messages('Noon')).length === 2, 20_000)).toBe(true);
