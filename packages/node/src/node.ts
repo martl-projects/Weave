@@ -3768,6 +3768,7 @@ export class WeaveNode implements Backend {
         return n.#encryptionKeyOf;
       },
       farewells: n.#farewells.bind(n),
+      heldChanged: () => n.#holder.changed(),
       follows: n.#follows.bind(n),
       frontDoor: n.#frontDoor.bind(n),
       get holding() {

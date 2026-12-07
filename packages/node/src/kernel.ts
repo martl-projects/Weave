@@ -38,6 +38,8 @@ export interface KernelCore {
   doorSecret(): Uint8Array;
   readonly encryptionKeyOf: (person: Did) => Did;
   farewells(): WireItemV2[];
+  /** The spaces this node holds, or their keys, changed: for whoever holds them for it (holder.ts). */
+  heldChanged(): void;
   follows(space: string, board: string, said?: Map<string, boolean>): boolean;
   frontDoor(): boolean;
   readonly holding: Holding;
@@ -892,6 +894,9 @@ export class Kernel {
 
   /** Tell peers which spaces this node holds, right away (a key changed), and join the right meeting points soon. */
   announceNow(): void {
+    // Whoever holds our spaces for us hears too: a key taken from a rekey a peer offered writes no event of ours, and
+    // a storage node that went on showing the old key stayed behind for good (6.12.2026).
+    if (!this.#listingSpaces) this.core.heldChanged();
     if (!this.core.network || this.#listingSpaces) return;
     this.core.network.announce();
     this.#announceSoon();

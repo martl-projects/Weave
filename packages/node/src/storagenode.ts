@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { b64u, blobHash, deliverTag, didFromPublicKey, generateKeyPair, holdMessage, isDid, MAX_BLOB, publicKeyFromDid, Replica, sign, verify, type Did } from '@weave/core';
+import { b64u, blobHash, canonicalIdV2, deliverTag, didFromPublicKey, generateKeyPair, holdMessage, isDid, MAX_BLOB, publicKeyFromDid, Replica, sign, verify, type Did, type WireItemV2 } from '@weave/core';
 import { admitMessage, LineChannel, PeerSession2, planMessage, sharedDht, signinMessage, SwarmNode, wsPeerStream, type BlobSource, type FilePeer, type FileSource, type HeldSpace, type PeerIdentity, type SpaceAccess, type TextSocket } from '@weave/net';
 import { BlobStore } from './blobstore.ts';
 import { LargeFiles } from './largefiles.ts';
@@ -30,6 +30,8 @@ import type { PushSubscriptionData, VapidKeys } from './webpush.ts';
  */
 
 const QUOTA = 512 * 1024 * 1024;
+/** Rekey events kept per space for an account's person (the newest). */
+const MAX_OFFERED = 32;
 /** Over the quota nothing new is collected; this far over, a browser can't sync either (it could fill a disk otherwise). */
 const HARD_LIMIT = 2;
 const MAX_LINE = 512 * 1024;
@@ -160,6 +162,8 @@ interface Account {
   replica: Replica;
   network: StorageNetwork;
   sessions: Set<PeerSession2>;
+  /** Rekey events peers offered, by space and id, for the person's node (#keysOffered). */
+  offered: Map<string, Map<string, WireItemV2>>;
   over: boolean;
   blobs: BlobStore;
   blobBytes: number;
@@ -275,7 +279,7 @@ export class StorageNode {
     const blobDir = join(dir, 'blobs');
     const blobBytes = existsSync(blobDir) ? readdirSync(blobDir).reduce((n, name) => n + statSync(join(blobDir, name)).size, 0) : 0;
     const files = new LargeFiles(join(dir, 'files'));
-    const account: Account = { file, dir, store, replica, network: undefined as unknown as StorageNetwork, sessions: new Set(), over: false, blobs: new BlobStore(blobDir), blobBytes, asked: new Set(), authors: new Map(), files, fileBytes: files.bytes(), filesAsked: new Map(), owners: new Set() };
+    const account: Account = { file, dir, store, replica, network: undefined as unknown as StorageNetwork, sessions: new Set(), offered: new Map(), over: false, blobs: new BlobStore(blobDir), blobBytes, asked: new Set(), authors: new Map(), files, fileBytes: files.bytes(), filesAsked: new Map(), owners: new Set() };
     files.takesUnasked = (from) => account.owners.has(from) && !account.over;
     // What it fetches for its browser is on its way there, not kept: it isn't the account's.
     files.keepFetched = 0;
@@ -313,6 +317,12 @@ export class StorageNode {
         // From someone who shows a space's key but isn't on its list yet: a few control events (their join), taken
         // unread. The node can't tell a join from anything else; the person's browser can, and lets them in or not.
         fromBehind: () => true,
+        // A peer ahead of this account in a space offers its new keys (rekey events, each with boxes for those who
+        // get the key). The node opens none of them: they are for the person, whose own node takes its box. Dropped
+        // here, someone whose only peer is this node never got a key newer than the one they came with: a phone that
+        // joined again by its link read nothing after that, and one of martl's own devices, left behind the same
+        // way, made a key of its own for a group his computer had long changed the key of (6.12.2026).
+        offerKeys: (items) => this.#keysOffered(account, items),
       },
       this.#fromPeers(account),
       files,
@@ -463,6 +473,26 @@ export class StorageNode {
       if ('outboard' in part) session.pushOutboard(root, part.outboard);
       else session.pushChunk(root, part.i, part.data);
     }
+  }
+
+  /**
+   * Rekey events a peer offered this account: kept beside the log (they come alone, without what stands before them in
+   * their signer's chain, so the log can't take them) and handed to the person's node, now and each time it connects.
+   * Only as long as the node runs: a peer that is ahead offers them again with every connection.
+   */
+  #keysOffered(account: Account, items: WireItemV2[]): void {
+    const bySpace = new Map<string, WireItemV2[]>();
+    for (const item of items) {
+      const kept = account.offered.get(item.e.space) ?? new Map<string, WireItemV2>();
+      account.offered.set(item.e.space, kept);
+      const id = canonicalIdV2(item.e);
+      if (kept.has(id)) continue;
+      kept.set(id, { e: item.e });
+      // The newest count: a space changes its key now and then, not hundreds of times.
+      if (kept.size > MAX_OFFERED) kept.delete(kept.keys().next().value!);
+      bySpace.set(item.e.space, [...(bySpace.get(item.e.space) ?? []), { e: item.e }]);
+    }
+    for (const [space, fresh] of bySpace) for (const session of account.sessions) session.pushKeys(space, fresh);
   }
 
   /** Large files as the person's browser sees them: what it hands over is kept (checked), and what isn't here is fetched for it. */
@@ -988,6 +1018,8 @@ export class StorageNode {
           const session = new PeerSession2(mine.replica, channel.release(), { access: { spaces: () => this.#held(mine) }, blobs: this.#fromOwner(mine), files: this.#filesForOwner(mine) });
           mine.sessions.add(session);
           stream.on('close', () => mine.sessions.delete(session));
+          // What peers ahead offered while its person was away.
+          for (const [space, kept] of mine.offered) session.pushKeys(space, [...kept.values()]);
           return;
         }
       }

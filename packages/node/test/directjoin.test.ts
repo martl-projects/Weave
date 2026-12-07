@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import createTestnet, { type Testnet } from 'hyperdht/testnet.js';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { SwarmNode } from '@weave/net';
-import { closeOpenStores, loadConfig, PlanStore, resolveHome, saveConfig, StorageNode, storageServer, swarmNetwork, WeaveNode } from '../src/index.ts';
+import { closeOpenStores, keepReconciling, loadConfig, PlanStore, resolveHome, saveConfig, StorageNode, storageServer, swarmNetwork, WeaveNode } from '../src/index.ts';
 
 /*
  * martl's iPhone test, 6.12.2026: "Kron", new, followed martl's link into "Hackernews", a group martl had made on his
@@ -158,4 +158,82 @@ describe('a group whose creator has no account at the storage node', { timeout: 
     expect(await until(async () => (await kron.messages('Morning')).length === 1)).toBe(true);
     expect((await martl.members('Morning')).map((m) => m.name).sort()).toEqual(['Kron', 'martl']);
   });
+
+  // martl's iPhone test, 7.12.2026: "Kron" followed the link into "TestIOS", and what martl had said there came three
+  // minutes later. martl's computer had the join after seven seconds and made a new key at once (the group's first
+  // with two in it); Kron's storage node, the phone's only way, showed the old one from then on.
+  it('shows what was said before, in seconds, to someone who joined through their storage node alone', async () => {
+    const martl = person('martl');
+    await martl.createGroup('Noon');
+    await martl.say({ space: 'Noon', text: 'Hi everyone' });
+    PlanStore.allowIn(storageDir, martl.identity.did);
+    await martl.goOnline();
+    const made = await martl.createOnboardLink({ target: { kind: 'space', space: 'Noon' }, page });
+
+    const kron = person('Kron', { holdAtLinks: true });
+    const join = SwarmNode.prototype.join;
+    SwarmNode.prototype.join = function (this: SwarmNode, ...args: Parameters<SwarmNode['join']>) {
+      return this.replica === kron.replica ? Promise.resolve() : join.apply(this, args);
+    };
+    // Both do by themselves what a running Weave does; martl's computer the moment something arrives (the new key is
+    // made before anything else of the group went to the newcomer).
+    const stops = [keepReconciling(martl), keepReconciling(kron), martl.replica.onAppend(() => void martl.reconcile().catch(() => {}))];
+    try {
+      await kron.goOnline();
+      await kron.followOnboardLink(made.link);
+      expect(await until(async () => (await kron.messages('Noon')).length === 1, 20_000)).toBe(true);
+      expect(await until(async () => (await martl.spaces()).find((s) => s.name === 'Noon')!.epoch > 0, 20_000)).toBe(true);
+      await martl.say({ space: 'Noon', text: 'welcome' });
+      expect(await until(async () => (await kron.messages('Noon')).length === 2, 20_000)).toBe(true);
+    } finally {
+      stops.forEach((stop) => stop());
+      SwarmNode.prototype.join = join;
+    }
+  });
+
+  // martl's iPhone test, 6.12.2026, late: "Kron" left "Hackernews", its node kept the group all the same and Kron left
+  // again; martl's computer had changed the key meanwhile. Kron joined again by the link, three times, and martl's
+  // computer never heard of it: Kron's only way there was its storage node.
+  it('takes back, through their storage node, someone who left twice and joined again by the link', async () => {
+    const martl = person('martl');
+    await martl.createGroup('Night');
+    await martl.say({ space: 'Night', text: 'Hi everyone' });
+    PlanStore.allowIn(storageDir, martl.identity.did);
+    await martl.goOnline();
+    const made = await martl.createOnboardLink({ target: { kind: 'space', space: 'Night' }, page });
+    const scope = `group:${(await martl.spaces()).find((s) => s.name === 'Night')!.id}`;
+    const names = async () => (await martl.members('Night')).map((m) => m.name).sort().join();
+
+    // Kron reaches nobody but its storage node (a phone on a mobile network).
+    const kron = person('Kron', { holdAtLinks: true });
+    const join = SwarmNode.prototype.join;
+    SwarmNode.prototype.join = function (this: SwarmNode, ...args: Parameters<SwarmNode['join']>) {
+      return this.replica === kron.replica ? Promise.resolve() : join.apply(this, args);
+    };
+    try {
+      await kron.goOnline();
+      await kron.followOnboardLink(made.link);
+      expect(await until(async () => (await names()) === 'Kron,martl')).toBe(true);
+
+      await kron.leave('Night');
+      expect(await until(async () => (await names()) === 'martl')).toBe(true);
+      await martl.reconcile();
+      // The group again on Kron's node, with no join (what the lists of its spaces did), and left once more.
+      const guard = kron.replica.writeGuard;
+      kron.replica.writeGuard = (fields) => {
+        if (fields.scope === scope) throw new Error('closed');
+        guard?.(fields);
+      };
+      await expect(kron.followOnboardLink(made.link)).rejects.toThrow('closed');
+      kron.replica.writeGuard = guard;
+      await kron.leave('Night');
+
+      await kron.followOnboardLink(made.link);
+      expect(await until(async () => (await martl.reconcile(), (await names()) === 'Kron,martl'), 60_000)).toBe(true);
+      await martl.say({ space: 'Night', text: 'welcome back' });
+      expect(await until(async () => (await kron.reconcile(), (await kron.messages('Night')).some((m) => m.text === 'welcome back')), 60_000)).toBe(true);
+    } finally {
+      SwarmNode.prototype.join = join;
+    }
+  }, 240_000);
 });

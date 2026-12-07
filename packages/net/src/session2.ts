@@ -514,6 +514,15 @@ export class PeerSession2 implements FilePeer {
     for (let at = 0; at < chunks.length; at += FWANT_MAX) this.#send({ t: 'fwant', root, ...(outboard && at === 0 ? { outboard: true } : {}), chunks: chunks.slice(at, at + FWANT_MAX) });
   }
 
+  /**
+   * A space's rekey events, for the peer to take a key from if a box in one is for it: what a storage node was offered
+   * by a peer ahead of it, handed to its person (the node opens none of them, and can't keep them in its log: they
+   * come without what stands before them in their signer's chain).
+   */
+  pushKeys(space: string, items: WireItemV2[]): void {
+    if (items.length) this.#send({ t: 'keys', space, items });
+  }
+
   pushChunk(root: string, i: number, data: Uint8Array): void {
     if (this.#filesAreIn) this.#queueBulk({ t: 'fchunk', root, i, data: b64u.encode(data) });
   }
