@@ -1,7 +1,8 @@
+import { spawn } from 'node:child_process';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import { parseArgs } from 'node:util';
-import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, protocol, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, Notification, protocol, screen, shell, Tray } from 'electron';
 import { errorToWire, rangeOf, rangeStream } from '@weave/core';
 import { lensCsp, machinePolicy, resolveHome, type Backend } from '@weave/node/client';
 import { newSession, openSession, pasteBack, rememberFront, showSession, startPasteHelper, watchFront, type Delivered, type Front } from './claudeapp.ts';
@@ -12,6 +13,17 @@ import { loadOverlay, overlayOpens, saveOverlay } from './overlay.ts';
 import { Updater } from './update.ts';
 import type { UpdateAction } from './updatestate.ts';
 import { loadLanguage, setLanguage, t } from './texts.ts';
+
+// The `weave` command started as the app: the installed app's executable with the bundled CLI (resources/daemon/weave.mjs)
+// but without ELECTRON_RUN_AS_NODE, as a harness may start Weave's MCP entry if it drops that entry's env. It runs as
+// the command it is, and nothing of the app: no window, and never the open app's window brought to the front.
+const commandScript = app.isPackaged && /[\\/]weave\.mjs$/i.test(process.argv[1] ?? '') ? process.argv[1] : undefined;
+if (commandScript) {
+  app.dock?.hide();
+  const command = spawn(process.execPath, process.argv.slice(1), { stdio: 'inherit', windowsHide: true, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+  command.on('exit', (code) => app.exit(code ?? 1));
+  command.on('error', () => app.exit(1));
+}
 
 // --home <dir>         Weave home to open (default: $WEAVE_HOME or ~/.weave)
 // --route <hash>       start on a view, e.g. "#/groups"
@@ -68,8 +80,8 @@ function openLink(link: string): void {
 
 // One window for your own Weave home, so a clicked link reaches it. Windows on
 // other homes (--home, for testing with several people) stay separate.
-const primary = homeArg || process.env.WEAVE_HOME || values.screenshot ? true : app.requestSingleInstanceLock();
-if (!primary) app.quit();
+const primary = commandScript ? false : homeArg || process.env.WEAVE_HOME || values.screenshot ? true : app.requestSingleInstanceLock();
+if (!primary && !commandScript) app.quit();
 app.on('second-instance', (_event, argv) => {
   const link = linkIn(argv);
   if (link) openLink(link);
@@ -180,6 +192,29 @@ function showWindow(): void {
 }
 
 ipcMain.handle('weave:show', () => showWindow());
+
+/** The last notification asking the person into Weave: kept, or its click would be lost to garbage collection. */
+let summoning: Notification | undefined;
+
+/**
+ * One of the person's agents wants them in Weave (weave_open_in_app). Beside Weave or the Claude app the window comes to
+ * the front, as asked. While they work in another app (Codex, an editor) it never takes the keyboard from them: the
+ * taskbar button flashes and a notification says who asks; its click brings Weave up, at the view the agent opened.
+ */
+ipcMain.handle('weave:summon', (_event, askedBy?: unknown) => {
+  if (!window || window.isDestroyed()) return;
+  if (BrowserWindow.getFocusedWindow() || front === 'claude') return showWindow();
+  window.flashFrame(true);
+  if (!Notification.isSupported()) return;
+  const agent = typeof askedBy === 'string' && askedBy.trim() ? askedBy.trim().slice(0, 80) : '';
+  summoning?.close();
+  summoning = new Notification({ title: t('main.summon.title'), body: agent ? t('main.summon.text.by', { agent }) : t('main.summon.text') });
+  summoning.on('click', () => {
+    summoning = undefined;
+    showWindow();
+  });
+  summoning.show();
+});
 
 // A token for one of your agents on a machine (Sessions, "Connect a machine"): never through weave:call, and only
 // after the person says yes in a dialog of this app's own, so a page or script in the window can't mint one quietly.

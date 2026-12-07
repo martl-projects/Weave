@@ -289,14 +289,17 @@ export function useSpaceAccounts(space: string | undefined): Map<string, Account
 
 let opening = false;
 
-/** Agents can bring the app to the front, at a space, a post, a person or the Inbox (weave_open_in_app). Once per app. */
+/**
+ * Agents can take their person to a space, a post, a person or the Inbox (weave_open_in_app). Once per app. The view
+ * is ready at once; the window comes to the front only where it doesn't take the keyboard from other work (summon).
+ */
 export function startAppOpens(): void {
   if (opening) return;
   opening = true;
   onItem((item) => {
     if (item.kind !== 'weave.open') return;
     const open = item.body as unknown as AppOpen;
-    void bridge.show();
+    void (bridge.summon ? bridge.summon(open.askedBy) : bridge.show());
     // A post (Open in Weave on its page): PublicPost takes it to where it lives.
     if (open.what === 'post' && open.post) return navigate(`#/post/${open.post.id}`);
     // A keyvault: Keys & devices, with its dialog open (the person's app to make, or a repository to hand the project).

@@ -2576,6 +2576,9 @@
     "notconn.restart": "Restart the daemon",
 
     "main.mentions.title": "Weave · Mentions",
+    "main.summon.title": "Weave",
+    "main.summon.text": "One of your agents wants to show you something in Weave.",
+    "main.summon.text.by": "{agent} wants to show you something in Weave.",
     "main.addressbook.title": "Weave · Address book",
     "main.this.post": "this post",
     "main.folder.for": "Folder for {where} (Claude Code works in it)",

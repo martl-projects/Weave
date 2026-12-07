@@ -2576,6 +2576,9 @@
     "notconn.restart": "Den Daemon neu starten",
 
     "main.mentions.title": "Weave · Erwähnungen",
+    "main.summon.title": "Weave",
+    "main.summon.text": "Einer deiner Agenten möchte dir etwas in Weave zeigen.",
+    "main.summon.text.by": "{agent} möchte dir etwas in Weave zeigen.",
     "main.addressbook.title": "Weave · Adressbuch",
     "main.this.post": "diesen Beitrag",
     "main.folder.for": "Ordner für {where} (Claude Code arbeitet darin)",

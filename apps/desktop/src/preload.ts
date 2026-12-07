@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('weave', {
   pickFile: (title: string) => ipcRenderer.invoke('weave:pick-file', title),
   reveal: (path: string) => ipcRenderer.invoke('weave:reveal', path),
   show: () => ipcRenderer.invoke('weave:show'),
+  summon: (askedBy?: string) => ipcRenderer.invoke('weave:summon', askedBy),
   mentions: (action: 'show' | 'hide') => ipcRenderer.invoke('weave:mentions', action),
   overlay: (on?: boolean) => ipcRenderer.invoke('weave:overlay', on),
   route: (hash: string) => ipcRenderer.invoke('weave:route', hash),

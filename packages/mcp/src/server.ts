@@ -884,7 +884,7 @@ export function createWeaveMcp(node: Backend, options: WeaveMcpOptions = {}) {
     },
     run(async ({ what, space, post, who, keyvault, service, website, from }: { what: 'space' | 'inbox' | 'post' | 'person' | 'keyvault' | 'service' | 'website'; space?: string; post?: string; who?: string; keyvault?: string; service?: string; website?: string; from?: string }) => ({
       ...(await backend.openInApp({ what, space, post, who, keyvault, service, website, from, ...(as ? { as } : {}) })),
-      note: 'Weave is coming to the front on their computer (if the app is open). Tell your person what to do there.',
+      note: "Weave opens there on their computer (if the app is open): it comes to the front, or, while they work in another app, asks them with a notification. Tell your person what to do there. Open it only for a step only they can take, not to show them your work.",
     })),
   );
 

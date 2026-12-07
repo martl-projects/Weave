@@ -53,6 +53,11 @@ export interface Bridge {
   reveal?(path: string): Promise<void>;
   /** Bring the app's window to the front (a notification was clicked). */
   show(): Promise<void>;
+  /**
+   * One of the person's agents wants them in Weave (weave_open_in_app): the app comes to the front beside Weave or the
+   * Claude app, and asks with a notification while they work in another app. Missing in a browser.
+   */
+  summon?(askedBy?: string): Promise<void>;
   /** Show or hide the Mentions panel window; missing in a browser (open #/overlay there). */
   mentions?(action: 'show' | 'hide'): Promise<void>;
   /** Show the overlay on this device (on Sessions): with a value sets it; answers whether it's on. Missing in a browser. */
