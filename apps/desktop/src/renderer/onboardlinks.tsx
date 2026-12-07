@@ -4,7 +4,7 @@ import type { LinkTarget, OnboardLinkInfo, OnboardLook, OpenTarget, PlayLinkInfo
 import { bridge } from './bridge.ts';
 import { Icon, type IconName } from './icons.tsx';
 import { api, blobUrl, bump, navigate, useApi } from './lib.ts';
-import { copy, startChat } from './posts.tsx';
+import { copy, spaceLabel, startChat } from './posts.tsx';
 import { ask, attempt, AsyncButton, BlobImage, Info, Modal, ProjectIcon, toast } from './ui.tsx';
 import { GroupIcon } from './avatar-editor.tsx';
 import { ShareMark } from './share.tsx';
@@ -358,11 +358,12 @@ export function OnboardLinkDialog() {
   const follow = async (quiet = false) => {
     // In no place yet: a newcomer, whom the link takes there in focus.
     const newcomer = (await api<SpaceInfo[]>('spaces').catch(() => [{}])).length === 0;
-    const done = await attempt(() => api<{ target?: OpenTarget; welcome?: string }>('followOnboardLink', link));
+    const done = await attempt(() => api<{ open?: SpaceInfo; target?: OpenTarget; welcome?: string }>('followOnboardLink', link));
     if (!done) return;
     bump();
     close();
-    if (!quiet) toast(done.welcome ? `${look?.by.name ?? ''}: ${done.welcome}` : t('linkb.joined', { title: look?.title ?? '' }));
+    // A link that asks first: not joined yet, and where it leads says so until its maker lets them in.
+    if (!quiet) toast(done.open?.waiting ? t('new.asked.to.join', { space: spaceLabel(done.open) }) : done.welcome ? `${look?.by.name ?? ''}: ${done.welcome}` : t('linkb.joined', { title: look?.title ?? '' }));
     if (done.target) openTarget(done.target, newcomer);
   };
   // Your own link, or one to where you are already: straight there.

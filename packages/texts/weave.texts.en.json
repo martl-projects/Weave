@@ -161,6 +161,8 @@
     "space.invite": "Invite",
     "space.waiting": "{name} from group {group} is waiting to join{more, plural, =0 {} other { (+# more)}}. Open Settings to decide.",
     "space.not.in": "You're not in this {kind, select, project {project} group {group} other {community}}.",
+    "space.asked.title": "Asked to join",
+    "space.asked": "Your request to join {name} is waiting for {inviter}. Once you're let in, the {kind, select, project {project} group {group} other {community}} opens here.",
     "posts.none.first": "No posts yet. Be the first: submit something.",
     "board.open.issue": "Open issue",
     "board.propose": "Propose",

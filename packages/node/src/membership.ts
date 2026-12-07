@@ -1,5 +1,5 @@
 import { canonicalKind, type BoardRight, type Did, HISTORIES, KIND_SERVING, type HistorySetting, type Json, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_CLOSE, KIND_DECLINE, KIND_HANDOVER, KIND_HISTORY, KIND_INVITE, KIND_INVITE_CLOSE, KIND_JOIN, KIND_KNOCK, KIND_KNOCK_HANDLED, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_PROJECT_GROUP, KIND_REMOVE, KIND_RULE, KIND_SPACE_CREATE, KIND_VISITORS, SERVICE_PREFIX, type SpaceKind, type VisitorRule, WeaveError, type WeaveRecord, decodeInvite, decodeKnock, encodeInvite, encodeKnock, gift, inviteKeys, inviteRightsOf, isDid, isInviteLink, isKnockLink, joinProof, knockFor, mayDo, open, openKnock, parseVisitorRule, parseBlobRef, peekInvite, peekKnock, rekey, sealFor, spaceScope, spaceTopics } from '@weave/core';
-import { type Admission, type CommunityInfo, type InviteLook, type InviteOptions, type KnockInfo, type MemberInfo, type ProjectInfo, type SpaceInfo, noAgentError } from './backend.ts';
+import { type Admission, type CommunityInfo, type InviteLook, type AskedInfo, type InviteOptions, type KnockInfo, type MemberInfo, type ProjectInfo, type SpaceInfo, noAgentError } from './backend.ts';
 import type { StoredSpace } from './spacestore.ts';
 import type { Recipient } from '@weave/core';
 import type { Network } from './ports.ts';
@@ -210,9 +210,21 @@ export class Membership {
     this.core.kernel.adoptBootstrap(link.entry);
     // The meeting point the link holds (links from before meeting points hold the inviter's DID instead).
     for (const topic of new Set(link.entry.topics)) await this.node.join(topic);
-    this.node.replica.write(this.node.identity, this.core.kernel.sealForSelf({ kind: KIND_KNOCK_PENDING, body: { space: link.space.id, inviter: link.inviter, ...(link.entry.meet ? { meet: link.entry.meet } : {}) } }));
+    this.node.replica.write(this.node.identity, this.core.kernel.sealForSelf({ kind: KIND_KNOCK_PENDING, body: { space: link.space.id, kind: link.space.kind, name: link.space.name, inviter: link.inviter, ...(link.entry.meet ? { meet: link.entry.meet } : {}) } }));
     this.node.replica.write(this.node.identity, knockFor(link, note.trim(), this.core.kernel.entryPoint()));
     return { id: link.space.id, kind: link.space.kind, name: link.space.name, founder: link.space.founder, founderName: this.node.nameOf(link.space.founder), members: 0, epoch: 0, history: 'all', waiting: true };
+  }
+
+  /** Where we asked to join and aren't in yet (a release channel we asked to read isn't a place of ours). */
+  async asked(): Promise<AskedInfo[]> {
+    const out = new Map<string, AskedInfo>();
+    for (const b of this.core.selfBodies(KIND_KNOCK_PENDING)) {
+      if (typeof b.space !== 'string' || !isDid(b.inviter) || b.reader === true || this.core.spaces.has(b.space)) continue;
+      const kind = (['group', 'project', 'community'] as const).find((k) => k === b.kind);
+      const name = this.node.nameOf(b.inviter);
+      out.set(b.space, { space: { id: b.space, ...(kind ? { kind } : {}), ...(typeof b.name === 'string' ? { name: b.name } : {}) }, inviter: b.inviter, ...(name ? { inviterName: name } : {}) });
+    }
+    return [...out.values()];
   }
 
   async knocks(): Promise<KnockInfo[]> {

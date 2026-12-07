@@ -20,6 +20,7 @@ export type {
   LensKindInfo,
   GranteeInfo,
   InviteOptions,
+  AskedInfo,
   KnockInfo,
   ChannelInfo,
   ChatInfo,

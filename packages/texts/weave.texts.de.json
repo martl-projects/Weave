@@ -161,6 +161,8 @@
     "space.invite": "Einladen",
     "space.waiting": "{name} aus der Gruppe {group} wartet auf Aufnahme{more, plural, =0 {} other { (+# weitere)}}. Entscheide in den Einstellungen.",
     "space.not.in": "Du bist nicht in {kind, select, project {diesem Projekt} group {dieser Gruppe} other {dieser Community}}.",
+    "space.asked.title": "Aufnahme angefragt",
+    "space.asked": "Deine Anfrage für {name} wartet auf {inviter}. Sobald du aufgenommen bist, öffnet sich {kind, select, project {das Projekt} group {die Gruppe} other {die Community}} hier.",
     "posts.none.first": "Noch keine Beiträge. Mach den Anfang: reich etwas ein.",
     "board.open.issue": "Issue öffnen",
     "board.propose": "Vorschlagen",

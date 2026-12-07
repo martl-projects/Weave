@@ -202,6 +202,31 @@ describe('a group whose creator has no account at the storage node', { timeout: 
     }
   });
 
+  // martl in Weave Web, 7.12.2026: a link that asks first led to "you're not in this group", with no word that the
+  // request was waiting for him. The node says where its person asked, until they are let in.
+  it('says where its person asked to join with a link that asks first, until they are let in', async () => {
+    const martl = person('martl');
+    await martl.createGroup('Room');
+    await martl.say({ space: 'Room', text: 'Hi everyone' });
+    PlanStore.allowIn(storageDir, martl.identity.did);
+    await martl.goOnline();
+    const made = await martl.createOnboardLink({ target: { kind: 'space', space: 'Room' }, page, ask: true });
+
+    const kron = person('Kron', { holdAtLinks: true });
+    await kron.goOnline();
+    const followed = await kron.followOnboardLink(made.link);
+    expect(followed.open).toMatchObject({ name: 'Room', waiting: true });
+    expect(await kron.spaces()).toEqual([]);
+    expect(await kron.asked()).toEqual([{ space: { id: followed.open!.id, kind: 'group', name: 'Room' }, inviter: martl.identity.author, inviterName: 'martl' }]);
+
+    expect(await until(async () => (await martl.knocks()).length === 1)).toBe(true);
+    await martl.answerKnock({ knock: (await martl.knocks())[0].id, accept: true });
+    expect(await until(async () => (await kron.spaces()).some((s) => s.name === 'Room'))).toBe(true);
+    expect(await kron.asked()).toEqual([]);
+    expect(await until(async () => (await kron.messages('Room')).length === 1)).toBe(true);
+    expect((await martl.members('Room')).map((m) => m.name).sort()).toEqual(['Kron', 'martl']);
+  });
+
   // martl's iPhone test, 6.12.2026, late: "Kron" left "Hackernews", its node kept the group all the same and Kron left
   // again; martl's computer had changed the key meanwhile. Kron joined again by the link, three times, and martl's
   // computer never heard of it: Kron's only way there was its storage node.

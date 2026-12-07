@@ -3,7 +3,7 @@ import { useEffect, useState, type ReactNode } from 'react';
 import { LANGUAGES, type LanguageSetting } from '@weave/core';
 import { t, TextsProvider, useTexts } from './texts.tsx';
 import { createRoot } from 'react-dom/client';
-import type { CoauthorRequest, KnockInfo, MembershipRequestInfo, PermissionRequest, ServiceProfileInfo } from '@weave/node/client';
+import type { AskedInfo, CoauthorRequest, KnockInfo, MembershipRequestInfo, PermissionRequest, ServiceProfileInfo } from '@weave/node/client';
 import type { Admission, BoardInfo, ChannelInfo, ChatInfo, MemberInfo, PostInfo, Profile, SessionInfo, WebsiteInfo, SpaceInfo, Status } from '@weave/node/client';
 import { ArcadeWell, useArcade } from './arcade.tsx';
 import { ChatView } from './chat.tsx';
@@ -743,6 +743,19 @@ function DirectScreen({ chat, me, route, bars, open }: { chat: ChatInfo; me: Pro
 }
 
 /** A post by its id alone, as a post link opens it: shown where it lives when that's one of your places. */
+/**
+ * A project, group or community that isn't here. Asked to join with a link that needs its maker's OK (martl in Weave
+ * Web, 7.12.2026: the link led to "you're not in this group", with no word that the request was waiting): it says who
+ * decides. The space opens here by itself once they are let in.
+ */
+function NotIn({ kind, id }: { kind: string; id?: string }) {
+  const { t } = useTexts();
+  const { data: asked } = useApi(() => api<AskedInfo[]>('asked').catch(() => []), [id]);
+  const mine = asked?.find((a) => a.space.id === id);
+  if (!mine) return <Page title={t('page.not.here')}>{asked ? t('space.not.in', { kind }) : null}</Page>;
+  return <Page title={t('space.asked.title')}>{t('space.asked', { kind, name: mine.space.name ?? t(`word.${kind}`), inviter: mine.inviterName ?? t('word.someone') })}</Page>;
+}
+
 function PublicPost({ id, me, spaces }: { id: string; me: Profile; spaces: SpaceInfo[] }) {
   const { data, error, errorName } = useApi(() => api<PostInfo>('post', id), [id]);
   const { t } = useTexts();
@@ -1072,7 +1085,7 @@ function Shell() {
   else {
     let center: ReactNode;
     if (route[0] === 'd') center = <Page title={t('page.chat')}>{chats ? t('chat.not.here') : null}</Page>;
-    else if (['p', 'g', 'r'].includes(route[0])) center = <Page title={t('page.not.here')}>{t('space.not.in', { kind: { p: 'project', g: 'group', r: 'community' }[route[0]] })}</Page>;
+    else if (['p', 'g', 'r'].includes(route[0])) center = <NotIn kind={{ p: 'project', g: 'group', r: 'community' }[route[0]]!} id={route[1]} />;
     else if (route[0] === 'space') center = <SpaceView who={route[1]} meDid={me.did} />;
     else if (route[0] === 'people') center = <PeopleView />;
     else if (route[0] === 'inbox') center = <InboxView admissions={waiting ?? []} knocks={knocks ?? []} />;

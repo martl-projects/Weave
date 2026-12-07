@@ -2001,6 +2001,10 @@ export class WeaveNode implements Backend {
     return this.#membership.knocks(...args);
   }
 
+  asked(...args: Parameters<Membership['asked']>): ReturnType<Membership['asked']> {
+    return this.#membership.asked(...args);
+  }
+
   answerKnock(...args: Parameters<Membership['answerKnock']>): ReturnType<Membership['answerKnock']> {
     return this.#membership.answerKnock(...args);
   }
