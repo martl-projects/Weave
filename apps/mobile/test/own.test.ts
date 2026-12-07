@@ -87,6 +87,10 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
     await phone.ask('call', { method: 'createGroup', args: ['Friends'] });
     await phone.ask('call', { method: 'say', args: [{ space: 'Friends', text: 'hello' }] });
     expect((await phone.ask<Array<{ text: string }>>('call', { method: 'messages', args: ['Friends'] })).map((m) => m.text)).toEqual(['hello']);
+    // What the screens of a computer ask and a phone's own node can answer by itself (martl, 8.12.2026: these said "isn't on a phone").
+    for (const method of ['shippedServices', 'setupPacks', 'mentions', 'lensKinds', 'gumroad', 'wallet', 'labels']) await expect(phone.ask('call', { method, args: [] }), method).resolves.toBeDefined();
+    expect(await phone.ask('call', { method: 'serviceRequests', args: [{ space: 'Friends' }] })).toEqual([]);
+    expect(await phone.ask('call', { method: 'setReach', args: [{ anyone: true }] })).toMatchObject({ anyone: true });
     // What happens on the node reaches the screen by itself.
     expect(phone.said.some((m) => (m.event as { kind?: string } | undefined)?.kind === 'weave.msg')).toBe(true);
 

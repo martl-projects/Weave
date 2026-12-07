@@ -6,13 +6,14 @@
 // `--web` builds the screens and that test worker, for the browser preview (dev-web.ts).
 // `--own` builds all of it with a node of the phone's own in the worker (build-node.ts), and screens that start as a computer's.
 
-import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { build } from 'esbuild';
 import { buildOwnWorker } from './build-node.ts';
 import { fetchBareKit } from './fetch-bare-kit.ts';
+import { pinnedRelease } from '../../packages/shipped/pinned.ts';
 
 const test = process.argv.includes('--test');
 const web = process.argv.includes('--web');
@@ -85,6 +86,9 @@ const MEDIA = "media-src 'self' blob: weave-file:; connect-src 'self';";
 if (!page.includes(MEDIA)) throw new Error("the screens' page names its players' sources another way now: see build.ts");
 const LOCAL = "media-src 'self' blob: http://127.0.0.1:*; connect-src 'self' http://127.0.0.1:*;";
 writeFileSync('dist/web/index.html', own ? page.replace(SCRIPTS, "script-src 'self' 'wasm-unsafe-eval' blob:;").replace(MEDIA, LOCAL) : page);
+// Weave avatar's renderer, pinned as on the desktop: the screens load it from next to them when a figure is first
+// shown (martl's iPhone, 7.12.2026: no avatars, the build had left it out).
+cpSync(await pinnedRelease('avatar'), 'dist/web/avatar3d', { recursive: true });
 
 if (own) {
   // The node's WebAssembly components run on the screen (worklet/host/runtime.ts), each in Weave Web's Worker for them,

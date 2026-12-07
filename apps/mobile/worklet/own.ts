@@ -62,6 +62,27 @@ function shippedIn(dir: string): string | undefined {
   return folder;
 }
 
+/**
+ * What the phone's own node may be asked beyond a page's list (martl, 8.12.2026: the phone's screens are a computer's,
+ * and their buttons answered "isn't on a phone"). All of it is the node's own work on its logs: no program, no folder,
+ * no tunnel. Listed one by one, as a phone's and a page's are. Still off: agent apps and sessions, the desk and
+ * routines, backups and keystores, pairing, updates, publishing and running apps, websites' tunnels, and paying.
+ */
+const OWN_MORE = [
+  // Keys, devices and what the node keeps
+  'revokeKey', 'rotateRoot', 'linkBrowser', 'linkNode', 'lensKinds', 'setReach', 'letCopiesGo', 'dropKept', 'releaseKeeping', 'setReleaseKeeping', 'setDevicesOnly', 'join',
+  // Agents that work elsewhere: what they may do, and what they ask for
+  'agentScope', 'setAgentScope', 'updateAgent', 'answerPermission', 'approveAgent', 'setVisitors',
+  // Accounts elsewhere
+  'startAccountProof', 'finishAccountProof',
+  // A space's services and boards
+  'setBoardLens', 'addService', 'setService', 'removeService', 'shippedServices', 'serviceLists', 'setServicePolicy', 'listInCatalog', 'unlistFromCatalog', 'serviceSettings', 'setServiceSetting', 'serviceRequests', 'askService', 'setupPacks', 'setArtifactAccess', 'withdrawArtifact',
+  // Marks, hints, labels, mentions
+  'addMarks', 'removeMarks', 'addHints', 'setHints', 'removeHints', 'label', 'labels', 'mentions',
+  // What is there to see of money: nothing is paid or signed from a phone yet
+  'wallet', 'tickets', 'treasury', 'safeProposals', 'gumroad',
+];
+
 export interface OwnDeps {
   send(message: unknown): void;
   /** Listen on 127.0.0.1, on this port if it's free (else any). */
@@ -77,7 +98,7 @@ export class Own {
   #stopReconciling?: () => void;
   #watching?: AbortController;
   // A node of its own has its own account at a storage node (a browser's has one from the start, a paired phone none).
-  #allowed: ReadonlySet<string> = new Set([...webMethods(PHONE_METHODS), 'heldAt', 'holdAt', 'stopHolding']);
+  #allowed: ReadonlySet<string> = new Set([...webMethods(PHONE_METHODS), 'heldAt', 'holdAt', 'stopHolding', ...OWN_MORE]);
   /** Where boards' client services' views are served on this phone, and the screen's connections to it. */
   #lenses?: Promise<Listener>;
   #open = new Set<Pipe>();
