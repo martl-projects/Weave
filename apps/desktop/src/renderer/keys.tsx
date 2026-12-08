@@ -1455,9 +1455,10 @@ export function KeysView() {
           <LinkedBrowsers keys={keys} />
           <AlwaysOnNodes keys={keys} />
           <ServicesBox keys={keys} />
-          <KeyvaultsBox />
-          <FetchersBox />
-          <AgentAppsBox />
+          {/* Keyvaults and fetchers are services that call out, and agent apps are programs: a phone runs neither. */}
+          {!bridge.ownPhone && <KeyvaultsBox />}
+          {!bridge.ownPhone && <FetchersBox />}
+          {!bridge.ownPhone && <AgentAppsBox />}
         </>
       )}
       <LinkedAccountsBox />

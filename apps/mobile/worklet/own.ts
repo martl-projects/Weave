@@ -66,7 +66,7 @@ function shippedIn(dir: string): string | undefined {
  * What the phone's own node may be asked beyond a page's list (martl, 8.12.2026: the phone's screens are a computer's,
  * and their buttons answered "isn't on a phone"). All of it is the node's own work on its logs: no program, no folder,
  * no tunnel. Listed one by one, as a phone's and a page's are. Still off: agent apps and sessions, the desk and
- * routines, backups and keystores, pairing, updates, publishing and running apps, websites' tunnels, and paying.
+ * routines, backups and keystores, pairing, updates, publishing and running apps, serving a website, and paying.
  */
 const OWN_MORE = [
   // Keys, devices and what the node keeps
@@ -77,6 +77,8 @@ const OWN_MORE = [
   'startAccountProof', 'finishAccountProof',
   // A space's services and boards
   'setBoardLens', 'addService', 'setService', 'removeService', 'shippedServices', 'serviceLists', 'setServicePolicy', 'listInCatalog', 'unlistFromCatalog', 'serviceSettings', 'setServiceSetting', 'serviceRequests', 'askService', 'setupPacks', 'setArtifactAccess', 'withdrawArtifact',
+  // Websites someone else serves: the node visits them itself, on a local port of its own (host/net.ts)
+  'visitWebsite', 'leaveWebsite', 'websiteChat', 'sayOnWebsite',
   // Marks, hints, labels, mentions
   'addMarks', 'removeMarks', 'addHints', 'setHints', 'removeHints', 'label', 'labels', 'mentions',
   // What is there to see of money: nothing is paid or signed from a phone yet

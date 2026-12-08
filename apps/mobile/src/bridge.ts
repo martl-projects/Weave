@@ -142,8 +142,17 @@ function askFileBase(tries = 20): void {
   if (tries > 1) setTimeout(() => !answered && askFileBase(tries - 1), 500);
 }
 
-const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'fileBase'> = {
+const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'fileBase' | 'openApp'> = {
   ownPhone: true,
+  // A website the node visits is on a local port of the worker's, which tunnels it to its host: it opens in a browser
+  // inside the app, which stays in front (iOS suspends the worker of an app in the background), as with a computer's node.
+  async openApp(url) {
+    // The node names the port <website>.weave.localhost, which a computer's browser finds and a phone's may not.
+    const at = new URL(url);
+    if (at.hostname === 'localhost' || at.hostname.endsWith('.localhost')) at.hostname = '127.0.0.1';
+    await Worker.hold({ on: true });
+    await Browser.open({ url: at.href, presentationStyle: 'fullscreen' });
+  },
   fileBase: () => fileBase,
   async state() {
     const s = await ask<{ hasIdentity: boolean; name?: string; connected: boolean }>('state');

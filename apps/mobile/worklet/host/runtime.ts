@@ -21,7 +21,7 @@ export * from '../../../../packages/node/src/runtime.ts';
  *
  * What goes to a component and comes back is text (JSON, or null), as on a computer.
  *
- * Weave's own services (Unread, Spotlight, the GitHub verifier) are in the app, transpiled when it was built, as in
+ * Weave's own services (Unread, Spotlight, Badges, From Weave, the GitHub verifier) are in the app, transpiled when it was built, as in
  * Weave Web (build.ts): for one of those the screen gets where it is (`base`) in place of bytes. The rest of what
  * Weave ships, and a project's service that calls its host, runs on no phone.
  */

@@ -190,7 +190,7 @@ function TreeSpace({ space, route, waiting }: { space: SpaceInfo; route: string[
           {space.kind === 'project' && <TreeLink depth={1} href={`${base}/services`} icon="zap" label={t('nav.services')} on={view === 'services' && !arg} />}
           {space.kind === 'project' && (services ?? []).map((s) => <TreeLink key={s.did} depth={2} href={`${base}/services/${s.did}`} icon={serviceIcon(s)} label={s.name} on={view === 'services' && arg === s.did} />)}
           <TreeLink depth={1} href={`${base}/catalog`} icon="bookmark" label={t('nav.catalog')} on={view === 'catalog'} />
-          {space.kind === 'project' && !bridge.web && <TreeLink depth={1} href={`${base}/routines`} icon="clock" label={t('nav.routines')} on={view === 'routines'} />}
+          {space.kind === 'project' && !bridge.web && !bridge.ownPhone && <TreeLink depth={1} href={`${base}/routines`} icon="clock" label={t('nav.routines')} on={view === 'routines'} />}
           {space.kind === 'project' && <TreeLink depth={1} href={`${base}/settings`} icon="gear" label={t('nav.settings')} on={view === 'settings'} badge={waiting} />}
           {space.kind === 'community' && <TreeLink depth={1} href={`${base}/about`} icon="gear" label={t('nav.about')} on={view === 'about'} />}
           {space.kind === 'group' && <TreeLink depth={1} href={`${base}/settings`} icon="gear" label={t('nav.settings')} on={view === 'settings'} />}
@@ -454,7 +454,7 @@ function SpaceBar({ space, chat, route, boards, bars, open, onInviteTo, sorting 
           { icon: 'store', label: t('nav.available'), go: `${base}/available`, on: page('available') },
           { icon: 'zap', label: t('nav.services'), go: `${base}/services`, on: page('services') },
           { icon: 'bookmark', label: t('nav.catalog'), go: `${base}/catalog`, on: page('catalog') },
-          ...(!bridge.web ? [{ icon: 'clock' as IconName, label: t('nav.routines'), go: `${base}/routines`, on: page('routines') }] : []),
+          ...(!bridge.web && !bridge.ownPhone ? [{ icon: 'clock' as IconName, label: t('nav.routines'), go: `${base}/routines`, on: page('routines') }] : []),
           { icon: 'gear', label: t('nav.settings'), go: `${base}/settings`, on: page('settings') },
         ]
       : space?.kind === 'community'
@@ -1099,7 +1099,7 @@ function Shell() {
       center = <PostList title={<>{t('nav.saved')}</>} query={{ saved: true }} spaces={spaces} meDid={me.did} empty={t('saved.empty')} />;
     // Nobody else can bring a person's data back: a post pinned on Home until a backup was saved, and again when the
     // last one is a month old.
-    else center = <HomeFeed spaces={spaces} meDid={me.did} above={status?.backupDue && !bridge.web && <BackupPost due={status.backupDue} />} />;
+    else center = <HomeFeed spaces={spaces} meDid={me.did} above={status?.backupDue && !bridge.web && !bridge.ownPhone && <BackupPost due={status.backupDue} />} />;
     // Keys anyone could copy: said everywhere but on Keys & devices, which explains it.
     const unprotected = status?.keystoreWarning && route[0] !== 'keys' && (
       <a className="notice alarm" href="#/keys">
@@ -1161,7 +1161,7 @@ function Shell() {
             { label: t('menu.file.new'), onClick: () => setDialog({ kind: 'new' }) },
             { label: t('menu.file.join'), onClick: () => setDialog({ kind: 'new' }) },
             { label: t('menu.file.link'), onClick: startShare },
-            ...(bridge.web ? [] : [{ label: t('menu.file.desk'), onClick: () => setDialog({ kind: 'desk' as const }) }]),
+            ...(bridge.web || bridge.ownPhone ? [] : [{ label: t('menu.file.desk'), onClick: () => setDialog({ kind: 'desk' as const }) }]),
             'sep',
             { label: t('menu.file.close'), onClick: () => window.close() },
           ]}
@@ -1220,7 +1220,8 @@ function Shell() {
         <Menu
           label={t('menu.help')}
           items={[
-            { label: t('menu.help.updates'), onClick: checkForUpdates },
+            // A phone's app comes from its store, not from Weave's releases.
+            ...(bridge.ownPhone ? [] : [{ label: t('menu.help.updates'), onClick: checkForUpdates }]),
             { label: t('menu.help.about'), onClick: () => alert(t('about.text', { version: WEAVE_VERSION })) },
           ]}
         />
@@ -1329,11 +1330,11 @@ function App() {
           <InviteLinkDialog />
           <OnboardLinkDialog />
           {/* Connecting agents is about the computer they run on, not this phone. */}
-          {!bridge.phone && <AgentsOffer />}
+          {!bridge.phone && !bridge.ownPhone && <AgentsOffer />}
           <AgentAsks />
           <WorkerChooser />
           {/* A phone app is updated with the app itself, not from Weave's desktop releases. */}
-          {!bridge.phone && <UpdatePrompt />}
+          {!bridge.phone && !bridge.ownPhone && <UpdatePrompt />}
         </>
       )}
       <Toasts />

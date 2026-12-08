@@ -23,8 +23,8 @@ const HOST: Record<string, string> = { fs: 'fs.ts', path: 'path.ts', os: 'os.ts'
 const AT_LOAD: Record<string, string> = { 'net.BlockList': 'class { addSubnet() {} addAddress() {} check() { return false; } }' };
 const BARE = /^(sodium-native|sodium-universal|hyperswarm|hyperdht|oxc-minify|udx-native|@bytecodealliance\/.*|bare-.*)$/;
 const SWAPPED: Record<string, string> = { './sqlitestore.ts': 'sqlitestore.ts', './lock.ts': 'lock.ts', './runtime.ts': 'runtime.ts' };
-/** The services a page runs: those that only fold and answer. */
-const SERVICES = ['unread', 'spotlight'];
+/** The services a page runs: those that only fold and answer (hints, and marks: their world imports nothing). */
+const SERVICES = ['unread', 'spotlight', 'badges', 'from-weave'];
 /**
  * The verifiers a page runs. They ask their platform over HTTPS and wait for the answer, which a browser gives only to a
  * component suspended by JSPI: they're transpiled with it, and a browser without it can't check accounts yet.

@@ -17,7 +17,7 @@ const web = (file: string) => join(here, '..', 'web', 'src', 'host', file);
 /** Node's modules that Bare has as its own. */
 const BARE: Record<string, string> = { fs: 'bare-fs', path: 'bare-path', os: 'bare-os', stream: 'bare-stream', events: 'bare-events' };
 /** Those a host of ours answers. */
-const HOST: Record<string, string> = { crypto: web('crypto.ts'), url: web('url.ts'), zlib: web('zlib.ts'), module: join(here, 'worklet', 'host', 'module.ts') };
+const HOST: Record<string, string> = { crypto: web('crypto.ts'), url: web('url.ts'), zlib: web('zlib.ts'), module: join(here, 'worklet', 'host', 'module.ts'), net: join(here, 'worklet', 'host', 'net.ts') };
 /** What the node builds as it loads, before anything is called. */
 const AT_LOAD: Record<string, string> = { 'net.BlockList': 'class { addSubnet() {} addAddress() {} check() { return false; } }' };
 /**
