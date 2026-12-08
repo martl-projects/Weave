@@ -43,6 +43,9 @@ describe('a linked browser', () => {
 
   // The storage node's handovers, as storageserver.ts keeps them.
   const waiting = new Map<string, string>();
+  // What it refuses as too big (413), and how often it did.
+  let tooBig = Infinity;
+  let refused = 0;
   let server: Server;
   let url: string;
   beforeAll(async () => {
@@ -51,7 +54,11 @@ describe('a linked browser', () => {
       if (req.method === 'GET') return res.writeHead(waiting.has(token) ? 200 : 404).end(waiting.get(token));
       let body = '';
       req.on('data', (c) => (body += c));
-      req.on('end', () => (waiting.set(token, body), res.writeHead(201).end()));
+      req.on('end', () => {
+        if (body.length > tooBig) return void (refused++, res.writeHead(413).end());
+        waiting.set(token, body);
+        res.writeHead(201).end();
+      });
     });
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
@@ -123,6 +130,57 @@ describe('a linked browser', () => {
     await web.say({ space: 'Party', text: 'after the revoke' });
     sync(web, lena);
     expect((await lena.messages('Party')).map((m) => m.text)).not.toContain('after the revoke');
+  });
+
+  it('fits a big account into what the storage node takes: the keys whole, the places as room allows, the rest by syncing', async () => {
+    const martl = person('martl');
+    await martl.createProject({ name: 'Old' });
+    for (let i = 0; i < 30; i++) await martl.say({ space: 'Old', text: `old ${i} ${'x'.repeat(400)}` });
+    await martl.createProject({ name: 'New' });
+    for (let i = 0; i < 30; i++) await martl.say({ space: 'New', text: `new ${i} ${'x'.repeat(400)}` });
+    const sizeOf = async () => {
+      const linked = await martl.linkBrowser({ url });
+      const secret = b64u.decode(new URL(linked.link).hash.slice('#link='.length));
+      return { handover: openLink<BrowserHandover>(secret, waiting.get(linkToken(secret))!), sealed: waiting.get(linkToken(secret))!.length };
+    };
+    const whole = await sizeOf();
+    const must = JSON.stringify({ ...whole.handover, recent: undefined }).length;
+    const before = WeaveNode.linkBudgets;
+    try {
+      // Room for the keys and a little of the places: the handover stays under it, and the newest comes first.
+      const budget = must + Math.floor((JSON.stringify(whole.handover.recent).length) / 3);
+      WeaveNode.linkBudgets = [budget];
+      const small = await sizeOf();
+      expect(JSON.stringify(small.handover).length).toBeLessThanOrEqual(budget + 200);
+      expect(small.handover.recent!.length).toBeLessThan(whole.handover.recent!.length);
+      const web = await WeaveNode.fromBrowserLink(small.handover, tempDir());
+      nodes.push(web);
+      expect(web.identity.author).toBe(martl.identity.author);
+      expect((await web.spaces()).map((s) => s.name).sort()).toEqual(['New', 'Old']);
+      expect((await web.messages('New')).at(-1)?.text).toMatch(/^new 29 /);
+      // What didn't fit comes as everything later does.
+      sync(martl, web);
+      expect(await web.messages('Old')).toHaveLength(30);
+      expect(await web.messages('New')).toHaveLength(30);
+
+      // A storage node from before takes less and says 413: the handover is made again, smaller, for the same link.
+      const limit = Math.floor(whole.sealed * 0.8);
+      tooBig = limit;
+      WeaveNode.linkBudgets = [must * 100, budget];
+      const again = await sizeOf();
+      expect(again.sealed).toBeLessThanOrEqual(limit);
+      expect(refused).toBe(1);
+
+      // Not even the keys fit: said with their size, and the key made for the browser counts for nothing.
+      WeaveNode.linkBudgets = [must - 1];
+      const keys = (await martl.keys()).length;
+      await expect(martl.linkBrowser({ url, name: 'too-big' })).rejects.toThrow(/your account's own events are \d+\.\d MB/);
+      expect((await martl.keys()).find((k) => k.name === 'browser:too-big' || k.name === 'too-big')?.revokedAfter).toBe(0);
+      expect((await martl.keys()).length).toBe(keys + 1);
+    } finally {
+      WeaveNode.linkBudgets = before;
+      tooBig = Infinity;
+    }
   });
 
   it('gets no place that is only for the computers, and lets one go that becomes so', async () => {

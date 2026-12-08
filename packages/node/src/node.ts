@@ -203,8 +203,16 @@ export interface BrowserHandover {
   recent?: unknown[];
 }
 
-/** How much of its spaces' content a computer puts in a browser's handover: the storage node takes 8 MB sealed. */
+/** How much of its spaces' content a computer puts in a browser's handover at most, whatever else fits. */
 const LINK_RECENT_BYTES = 4 * 1024 * 1024;
+/**
+ * How big a handover may be, as the JSON that is sealed: what a storage node takes (storageserver.ts MAX_LINK_BYTES),
+ * less the sealing (base64, a third more) and some room. The first is today's storage node; one from before took 8 MB
+ * and answers 413, and the handover is made again for the second. A big account's handover was all or nothing
+ * (martl, 8.12.2026: his answered 413 and no browser or phone could be linked).
+ */
+const LINK_BUDGETS = [23 * 1024 * 1024, 5.5 * 1024 * 1024];
+const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 import { Website } from './website.ts';
 import { Channels } from './channels.ts';
 import { Lenses } from './lenses.ts';
@@ -1409,7 +1417,9 @@ export class WeaveNode implements Backend {
     // The key first, then everything a node of yours needs, as an always-on node gets it (linkNode).
     this.replica.write(this.identity, delegation(key, 'agent', ['*'], `${BROWSER_PREFIX}${name}`));
     this.#writeNodeIndex(true);
-    const handover = {
+    // What the browser can't do without, whole: who the person is and who signs for them (each key's events form a
+    // chain, and one taken out leaves the rest waiting), and the spaces with their keys.
+    const must = {
       person: me,
       name: this.nameOf(me) ?? null,
       secretKey: b64u.encode(keys.secretKey),
@@ -1422,41 +1432,67 @@ export class WeaveNode implements Backend {
         ...this.replica.select({ author: me, scope: 'public' }),
       ] as unknown as Json[],
       spaces: this.#nodeSpaces(true) as unknown as Json[],
-      // What's in them, newest first, as much as the handover carries: the browser shows it at once, and hands it on to
-      // its storage node itself, instead of waiting for the storage node to find this computer on the DHT.
-      recent: this.#recentForBrowser(),
     };
-    const res = await fetch(`${storage.origin}/link/${linkToken(secret)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: sealLink(secret, handover as unknown as Json) });
-    if (!res.ok) {
-      // Nothing reached the browser: its key goes again.
+    const fixed = JSON.stringify(must).length;
+    // Nothing reached the browser: its key goes again.
+    const failed = (why: string): never => {
       this.replica.write(this.identity, revocation(key, 0));
-      throw new Error(res.status === 429 ? 'too many browser links from here this hour: try again later' : `the storage node didn't take it (${res.status})`);
+      throw new Error(why);
+    };
+    let res: Response | undefined;
+    for (const budget of WeaveNode.linkBudgets) {
+      if (fixed > budget) continue;
+      // What's in the spaces, newest first, as much as the handover carries: the browser shows it at once, and hands it
+      // on to its storage node itself, instead of waiting for the storage node to find this computer on the DHT. What
+      // doesn't fit comes as everything later does, from its storage node and the person's computers.
+      const handover = { ...must, recent: this.#recentForBrowser(budget - fixed) };
+      res = await fetch(`${storage.origin}/link/${linkToken(secret)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: sealLink(secret, handover as unknown as Json) });
+      if (res.status !== 413) break;
     }
+    // Too big before anything of the spaces is in it: say what is that big, which is what to look at.
+    if (!res || res.status === 413) failed(`your account's own events are ${megabytes(fixed)}, more than this storage node takes in a link (${megabytes(res ? WeaveNode.linkBudgets.at(-1)! : WeaveNode.linkBudgets[0])})`);
+    else if (!res.ok) failed(res.status === 429 ? 'too many browser links from here this hour: try again later' : `the storage node didn't take it (${res.status})`);
     return { link: browserLinkUrl(url.origin, secret), name, key };
   }
 
+  /** How big a browser's handover may be (LINK_BUDGETS); a test sets smaller ones. */
+  static linkBudgets: number[] = LINK_BUDGETS;
+
   /**
-   * The newest of our spaces for a browser we link, sealed as they are, within LINK_RECENT_BYTES: every space's control
-   * events (who's in, its keys, its boards), then content newest first across all of them. Older content the browser
-   * takes from its storage node afterwards, which reconciles only what's missing.
+   * The newest of our spaces for a browser we link, sealed as they are, in `room` bytes: a space's control events
+   * (who's in, its keys, its boards) whole or not at all, the spaces something happened in last first, then content
+   * newest first across those, within LINK_RECENT_BYTES. What isn't in it the browser takes from its storage node
+   * afterwards, which reconciles only what's missing.
    */
-  #recentForBrowser(): Json[] {
+  #recentForBrowser(room: number): Json[] {
     const spaces = (this.#nodeSpaces(true) as Array<{ id: string; kind: string }>).map((s) => spaceScope(s as Parameters<typeof spaceScope>[0]));
-    const control: Json[] = [];
-    const content: Array<{ time: string; wire: Json }> = [];
-    for (const space of spaces)
+    const found = spaces.map((space) => {
+      const control: Json[] = [];
+      const content: Array<{ time: string; wire: Json }> = [];
+      let last = '';
       for (const stored of this.replica.store.inSpace2(space)) {
         const record = this.replica.record2(stored.id);
         if (!record) continue;
+        if (stored.event.time > last) last = stored.event.time;
         if (stored.event.class === 'control') control.push(record.wire as unknown as Json);
         else if (!record.missing) content.push({ time: stored.event.time, wire: record.wire as unknown as Json });
       }
-    let bytes = JSON.stringify(control).length;
-    const recent = [...control];
+      return { control, content, last, size: JSON.stringify(control).length + 1 };
+    });
+    let left = room - 2;
+    const recent: Json[] = [];
+    const content: Array<{ time: string; wire: Json }> = [];
+    for (const space of found.sort((a, b) => (a.last < b.last ? 1 : a.last > b.last ? -1 : 0))) {
+      if (space.size > left) continue;
+      left -= space.size;
+      recent.push(...space.control);
+      content.push(...space.content);
+    }
+    left = Math.min(left, LINK_RECENT_BYTES);
     for (const item of content.sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0))) {
       const size = JSON.stringify(item.wire).length + 1;
-      if (bytes + size > LINK_RECENT_BYTES) break;
-      bytes += size;
+      if (size > left) break;
+      left -= size;
       recent.push(item.wire);
     }
     return recent;

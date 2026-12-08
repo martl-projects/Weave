@@ -192,9 +192,13 @@ export function oneStepAtATime(handshake: Handshake): Handshake {
   });
 }
 
-/** A browser link's handover (browserlink.ts): this big at most, this many at once, this many an hour from one address. */
-const MAX_LINK_BYTES = 8 * 1024 * 1024;
-const MAX_LINKS = 100;
+/**
+ * A browser link's handover (browserlink.ts): this big at most, this many at once, this many an hour from one address.
+ * 32 MB since 8.12.2026 (8 before, which an account with many places and agents outgrew: node.ts LINK_BUDGETS follows
+ * this number), and fewer at once, so that what waits in memory stays what it was.
+ */
+const MAX_LINK_BYTES = 32 * 1024 * 1024;
+const MAX_LINKS = 25;
 const LINKS_PER_HOUR = 10;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
