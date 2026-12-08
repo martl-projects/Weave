@@ -606,7 +606,7 @@
     "ownphone.leave.button": "Dieses Telefon verlassen…",
     "ownphone.leave.ask": "Alles von deinem Konto von diesem Telefon entfernen? Sein Schlüssel bleibt unter deinen Geräten, bis du ihn auf einem anderen widerrufst.",
     "ownphone.leave.ask.alone": "Dieses Telefon ist das einzige Gerät deines Kontos. Alles davon hier entfernen? Nur deine 24 Wörter bringen es zurück; ohne sie ist es endgültig weg.",
-    "phone.restore.intro": "Füg einen Link von deinem Computer ein: Öffne dort Schlüssel & Geräte → Browser → Browser verbinden und kopiere den Link. Er gilt 15 Minuten und einmal, und deine Wörter bleiben, wo sie sind. Oder tipp deine 24 Wiederherstellungswörter ein; dann muss eines deiner Geräte gerade online sein.",
+    "phone.restore.intro": "Scanne den Code, den dein Computer zeigt: Öffne dort Schlüssel & Geräte → Browser → Browser verbinden. Oder kopiere dort den Link und füge ihn hier ein. Er gilt 15 Minuten und einmal, und deine Wörter bleiben, wo sie sind. Oder tipp deine 24 Wiederherstellungswörter ein; dann muss eines deiner Geräte gerade online sein.",
     "onboard.restore.intro": "Tipp deine 24 Wiederherstellungswörter ein. Lass ein anderes deiner Geräte oder einen Freund, der dir folgt, online: dieser Computer holt deine Identität von dort.",
     "onboard.restore.looking": "Suche deine Identität…",
     "onboard.restore": "Wiederherstellen",

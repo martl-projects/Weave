@@ -123,6 +123,18 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) post({ op: 'wake' }).catch(() => {});
 });
 
+/** A QR code on a computer's screen, read with the camera; undefined if the person closes the scanner. */
+async function scan(): Promise<string | undefined> {
+  try {
+    const { ScanResult } = await CapacitorBarcodeScanner.scanBarcode({ hint: CapacitorBarcodeScannerTypeHint.QR_CODE });
+    return ScanResult || undefined;
+  } catch (error) {
+    // Closing the scanner rejects; that's not an error to show.
+    if (/cancel/i.test(String((error as Error)?.message ?? error))) return undefined;
+    throw error;
+  }
+}
+
 /** With a node of its own: the account is the phone's, made here or brought with its words. */
 let fileBase: string | undefined;
 /**
@@ -142,8 +154,9 @@ function askFileBase(tries = 20): void {
   if (tries > 1) setTimeout(() => !answered && askFileBase(tries - 1), 500);
 }
 
-const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'leavePhone' | 'fileBase' | 'openApp'> = {
+const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'leavePhone' | 'scanLink' | 'fileBase' | 'openApp'> = {
   ownPhone: true,
+  scanLink: scan,
   // The screens start again as on a phone that never had an account.
   leavePhone: () => ask<void>('leave').then(() => location.reload()),
   // A website the node visits is on a local port of the worker's, which tunnels it to its host: it opens in a browser
@@ -198,16 +211,7 @@ window.weave = {
       const device = await Device.getInfo();
       await ask('pair', { link, phoneName: device.name || device.model });
     },
-    async scan() {
-      try {
-        const { ScanResult } = await CapacitorBarcodeScanner.scanBarcode({ hint: CapacitorBarcodeScannerTypeHint.QR_CODE });
-        return ScanResult || undefined;
-      } catch (error) {
-        // Closing the scanner rejects; that's not an error to show.
-        if (/cancel/i.test(String((error as Error)?.message ?? error))) return undefined;
-        throw error;
-      }
-    },
+    scan,
     forget: () => ask('forget'),
     async openRoom(room, url) {
       // The worker serves the room's app on this phone, through your computer; it opens in a browser inside the

@@ -215,6 +215,28 @@ export function Onboarding({ onDone }: { onDone(): void }) {
       >
         {bridge.web && <p className="notice">{t('web.link.hint')}</p>}
         <p className="small">{t(bridge.web ? 'web.restore.intro' : bridge.ownPhone ? 'phone.restore.intro' : 'onboard.restore.intro')}</p>
+        {/* A phone with its own node reads the computer's link from its screen: no copying between the two. */}
+        {bridge.ownPhone && bridge.scanLink && (
+          <div className="first-ways">
+            <button
+              id="scan-link"
+              type="button"
+              className="default"
+              disabled={busy}
+              onClick={async () => {
+                const text = await attempt(() => bridge.scanLink!());
+                if (!text) return;
+                setRestoring(text);
+                setBusy(true);
+                const ok = await attempt(() => bridge.restore(text).then(() => true), t('onboard.restore.done'));
+                setBusy(false);
+                if (ok) onDone();
+              }}
+            >
+              {t('web.paste.scan')}
+            </button>
+          </div>
+        )}
         <textarea id="restore-words" className="wide" rows={4} required autoFocus spellCheck={false} value={restoring} onChange={(e) => setRestoring(e.target.value)} />
         {/* An account from a computer comes with an invitation, as a new one does; a browser's account needs none. */}
         {bridge.web?.needsInvite() && (
