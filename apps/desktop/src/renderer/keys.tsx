@@ -208,6 +208,8 @@ export function Onboarding({ onDone }: { onDone(): void }) {
         onSubmit={async (e: FormEvent) => {
           e.preventDefault();
           setBusy(true);
+          // The code under Phones pairs the companion app with a computer's node: it brings no account to a phone with its own.
+          if (bridge.ownPhone && /^\s*weave:phone:/.test(restoring)) return void attempt(() => Promise.reject(new Error(t('phone.restore.pairing'))));
           const ok = await attempt(() => bridge.restore(restoring, backupFile.trim() || undefined).then(() => true), t(backupFile.trim() ? 'onboard.restore.done.backup' : 'onboard.restore.done'));
           setBusy(false);
           if (ok) onDone();
@@ -226,6 +228,7 @@ export function Onboarding({ onDone }: { onDone(): void }) {
               onClick={async () => {
                 const text = await attempt(() => bridge.scanLink!());
                 if (!text) return;
+                if (/^\s*weave:phone:/.test(text)) return void attempt(() => Promise.reject(new Error(t('phone.restore.pairing'))));
                 setRestoring(text);
                 setBusy(true);
                 const ok = await attempt(() => bridge.restore(text).then(() => true), t('onboard.restore.done'));

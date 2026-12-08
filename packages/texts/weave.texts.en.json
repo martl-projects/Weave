@@ -606,6 +606,7 @@
     "ownphone.leave.button": "Leave this phone…",
     "ownphone.leave.ask": "Remove everything of your account from this phone? Its key stays among your devices until you revoke it on another one.",
     "ownphone.leave.ask.alone": "This phone is your account's only device. Remove everything of it here? Only your 24 words bring it back; without them it is gone for good.",
+    "phone.restore.pairing": "That is the code for pairing a phone, under Phones. This app needs the other one: on your computer, Keys & devices → Browsers → Link a browser.",
     "phone.restore.intro": "Scan the code your computer shows: there, open Keys & devices → Browsers → Link a browser. Or copy the link there and paste it here. It works once, for 15 minutes, and your words stay where they are. Or type your 24 recovery words; then one of your devices has to be online right now.",
     "onboard.restore.intro": "Type your 24 recovery words. Keep another of your devices, or a friend who follows you, online: this computer fetches your identity from them.",
     "onboard.restore.looking": "Looking for your identity…",
