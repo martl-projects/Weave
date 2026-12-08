@@ -142,8 +142,10 @@ function askFileBase(tries = 20): void {
   if (tries > 1) setTimeout(() => !answered && askFileBase(tries - 1), 500);
 }
 
-const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'fileBase' | 'openApp'> = {
+const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'leavePhone' | 'fileBase' | 'openApp'> = {
   ownPhone: true,
+  // The screens start again as on a phone that never had an account.
+  leavePhone: () => ask<void>('leave').then(() => location.reload()),
   // A website the node visits is on a local port of the worker's, which tunnels it to its host: it opens in a browser
   // inside the app, which stays in front (iOS suspends the worker of an app in the background), as with a computer's node.
   async openApp(url) {

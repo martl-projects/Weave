@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { errorToWire } from '@weave/core';
 import { filePushHost, keepReconciling, linkToken, loadConfig, openLink, PHONE_METHODS, readBrowserLink, resolveHome, saveConfig, useDeviceKey, WeaveNode, type BrowserHandover } from '@weave/node';
@@ -18,6 +18,7 @@ import bundle from '../../../weave.bundle.json' with { type: 'json' };
  *                    {id, op: 'init', name}               → the new person's recovery words
  *                    {id, op: 'restore', words}           this person, from their words and their other devices
  *                    {id, op: 'call', method, args}       → the node's answer
+ *                    {id, op: 'leave'}                    leave this phone: the account's copy here goes
  *                    {id, op: 'lensBase', release}        → where a board's client service's view is served here
  *                    {id, op: 'fileBase'}                 → where a large file is served here, by range
  *                    {op: 'wake'}                        the app is in front again
@@ -235,6 +236,20 @@ export class Own {
           if (bootstrap?.length) node.config = { ...node.config, bootstrap };
         };
         this.#adopt(await WeaveNode.restore(String(message.words ?? ''), dir, { online: true, beforeOnline }));
+        return;
+      }
+      case 'leave': {
+        // Leave this phone: everything of the account here goes, and the app is where it was when first opened. The
+        // account stays with the person's other devices and wherever its places are held; this phone's key stays
+        // among the person's keys until they revoke it there.
+        const node = this.#node;
+        if (!node) throw new Error('this phone has no account yet');
+        // The places' push addresses are taken back at the relay, if it answers in time; their keys go with the file.
+        await Promise.race([node.pushTargets.setHost(undefined).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 5000))]);
+        await this.close();
+        rmSync(join(this.#shared ?? dir, 'push.json'), { force: true });
+        rmSync(dir, { recursive: true, force: true });
+        mkdirSync(dir, { recursive: true });
         return;
       }
       case 'call': {

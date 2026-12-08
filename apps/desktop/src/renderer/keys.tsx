@@ -517,6 +517,24 @@ function LaterWords() {
   );
 }
 
+/**
+ * A phone with a node of its own: leave it, as a browser is left. `alone`: no other device of the person's has the
+ * account, so only the words bring it back.
+ */
+function LeavePhoneBox({ alone }: { alone: boolean }) {
+  const { t } = useTexts();
+  return (
+    <fieldset>
+      <legend>{t('ownphone.leave.legend')}</legend>
+      <p className="small">{t('ownphone.leave.why')}</p>
+      {alone && <p className="notice alarm">{t('ownphone.leave.alone')}</p>}
+      <div className="buttons">
+        <AsyncButton onClick={async () => void ((await ask(t(alone ? 'ownphone.leave.ask.alone' : 'ownphone.leave.ask'), t('ownphone.leave.button'))) && (await attempt(() => bridge.leavePhone!())))}>{t('ownphone.leave.button')}</AsyncButton>
+      </div>
+    </fieldset>
+  );
+}
+
 function WebAccountBox() {
   const { t } = useTexts();
   const { data: ways, reload } = useApi(() => bridge.web!.ways(), []);
@@ -1402,6 +1420,7 @@ export function KeysView() {
       {!web && keeping && <CopiesBox keeping={keeping} backedUp={!!status?.lastBackup} />}
       {!web && <WalletBox />}
       {web && <WebAccountBox />}
+      {bridge.leavePhone && <LeavePhoneBox alone={!keys.some((k) => k.role === 'device' && !k.current && k.revokedAfter === undefined)} />}
       <fieldset>
         <legend>{t('devices.legend')}</legend>
         <table className="keys-table">

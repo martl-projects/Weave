@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -147,6 +147,18 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
     phone = await worker();
     expect(await phone.ask('state')).toEqual({ hasIdentity: true, name: 'Phone', connected: true });
     expect((await phone.ask<Array<{ text: string }>>('call', { method: 'messages', args: ['Friends'] })).map((m) => m.text)).toEqual(['hello']);
+
+    // Leaving the phone: nothing of the account is here any more, now and when the app starts again, and a new one can be made.
+    await phone.ask('leave');
+    expect(await phone.ask('state')).toEqual({ hasIdentity: false, connected: false });
+    await expect(phone.ask('leave')).rejects.toThrow(/no account yet/);
+    expect(readdirSync(join(dir, 'home'))).toEqual([]);
+    await phone.stop();
+    phone = await worker();
+    expect(await phone.ask('state')).toEqual({ hasIdentity: false, connected: false });
+    await phone.ask<string>('init', { name: 'Someone else' });
+    expect(await phone.ask('state')).toMatchObject({ hasIdentity: true, name: 'Someone else' });
+    expect(await phone.ask('call', { method: 'spaces', args: [] })).not.toContainEqual(expect.objectContaining({ name: 'Friends' }));
     await phone.stop();
   }, 120_000);
 });
