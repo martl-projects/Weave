@@ -141,9 +141,9 @@ export function relayUpgrade(node: StorageNode, ticket: string, req: IncomingMes
 export function relayOpenUpgrade(node: StorageNode, address: string, req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
   const relayed = node.relayOpenFor(address);
   if (!relayed) return false;
-  // A lookup on a DHT node that doesn't know the network yet ends with nothing: first it is part of it.
-  const known = (relayed.dht as unknown as { fullyBootstrapped?(): Promise<void> }).fullyBootstrapped?.() ?? Promise.resolve();
-  void Promise.all([loadRelay(), known.catch(() => undefined)]).then(([parts]) => parts).then(
+  // Its place is free again however the connection ends, also before it was taken up.
+  socket.once('close', relayed.done);
+  void loadRelay().then(
     ({ handleUpgrade, relayOver }) =>
       handleUpgrade(req, socket, head, (ws) => {
         ws.once('close', relayed.done);
