@@ -7,5 +7,13 @@
 	<array>
 		<string>applinks:web.martl.io</string>
 	</array>
+	<!-- Pushes while the app is closed, through Apple (a build from Xcode: its sandbox; Xcode sets production for the store). -->
+	<key>aps-environment</key>
+	<string>development</string>
+	<!-- The folder shared with the notification extension: the push keys, and nothing else of the account. -->
+	<key>com.apple.security.application-groups</key>
+	<array>
+		<string>group.app.weave.companion</string>
+	</array>
 </dict>
 </plist>

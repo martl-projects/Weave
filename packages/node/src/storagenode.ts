@@ -9,6 +9,7 @@ import { SqliteStore } from './sqlitestore.ts';
 import { PlanStore } from './storageplans.ts';
 import type HyperDHT from 'hyperdht';
 import type { PushSubscriptionData, VapidKeys } from './webpush.ts';
+import type { Apns, ApnsConfig, ApnsPost, ApnsSubscription } from './apns.ts';
 
 /*
  * A storage node (docs/web-stage2.md): always on, it holds people's spaces without being able to open them. Each
@@ -108,7 +109,7 @@ export interface StorageOptions {
    * Web Push (docs/web-push.md): the contact push services see on this node's requests (its page's address), and for
    * tests the fetch and the endpoints taken besides the real push services.
    */
-  push?: { subject: string; fetch?: typeof fetch; endpoints?: string[] };
+  push?: { subject: string; fetch?: typeof fetch; endpoints?: string[]; apns?: ApnsConfig; apnsPost?: ApnsPost };
 }
 
 /** Pushes to one address in an hour: from one sender, and in all. */
@@ -150,7 +151,7 @@ interface AccountFile {
   /** Sealed boxes by the hash of their token. */
   boxes: Record<string, string>;
   /** Its browsers' push subscriptions, by the address senders push to (docs/web-push.md). */
-  push?: Record<string, PushSubscriptionData & { created: string; scoped?: true }>;
+  push?: Record<string, (PushSubscriptionData | ApnsSubscription) & { created: string; scoped?: true }>;
   /** Keys let into a space by a pass of one of the person's links, until the person's device lists them: deliverTag of each. */
   guests?: Record<string, Array<{ tag: string; until: string }>>;
 }
@@ -535,6 +536,21 @@ export class StorageNode {
     writeJson(join(account.dir, 'account.json'), account.file);
   }
 
+  /**
+   * Pushes to the phone app go through Apple (apns.ts), with the key of the app's developer: given when the node is
+   * opened, or in `apns.json` in its folder ({key, keyId, teamId, topic}). Without one, this node takes no phone app's
+   * registration.
+   */
+  #apns?: Apns | false;
+  async #apnsSender(): Promise<Apns | undefined> {
+    if (this.#apns !== undefined) return this.#apns || undefined;
+    const path = join(this.#dir, 'apns.json');
+    const config = this.#options.push?.apns ?? (existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as ApnsConfig) : undefined);
+    if (!config || !this.#options.push) return (this.#apns = false) || undefined;
+    const { Apns } = await import('./apns.ts');
+    return (this.#apns = new Apns(config, this.#options.push.apnsPost));
+  }
+
   /** This node's VAPID keys, made once and kept in its folder. Loaded when first needed: Web Push is Node's crypto. */
   async #vapidKeys(): Promise<VapidKeys> {
     if (this.#vapid) return this.#vapid;
@@ -570,16 +586,27 @@ export class StorageNode {
     const payload = Buffer.from(JSON.stringify({ from: message.from, to: address, sealed: message.sealed }));
     if (payload.length > MAX_PUSH) return 'failed';
     if (!this.#mayPush(address, message.from)) return 'limit';
-    const { sendPush } = await import('./webpush.ts');
-    const sent = await sendPush(subscription, payload, await this.#vapidKeys(), this.#options.push.subject, { fetch: this.#options.push.fetch }).catch(() => ({ ok: false, gone: false, status: 0 }));
+    const sent = await ('apns' in subscription ? this.#pushApns(subscription, { from: message.from, to: address, sealed: message.sealed }) : this.#pushWeb(subscription, payload)).catch(() => ({ ok: false, gone: false, status: 0 }));
     // What a push service said no to, for whoever runs this node (never what was in it).
-    if (!sent.ok) console.warn(`weave-storage: push to ${new URL(subscription.endpoint).host} not taken: ${sent.status}${'why' in sent && sent.why ? ` ${sent.why}` : ''}`);
+    if (!sent.ok) console.warn(`weave-storage: push to ${'apns' in subscription ? 'Apple' : new URL(subscription.endpoint).host} not taken: ${sent.status}${'why' in sent && sent.why ? ` ${sent.why}` : ''}`);
     if (sent.gone) {
       delete account.file.push![address];
       this.#pushes.delete(address);
       this.#save(account);
     }
     return sent.ok ? 'sent' : 'failed';
+  }
+
+  async #pushWeb(subscription: PushSubscriptionData, payload: Buffer): Promise<{ ok: boolean; gone: boolean; status: number; why?: string }> {
+    const { sendPush } = await import('./webpush.ts');
+    return sendPush(subscription, payload, await this.#vapidKeys(), this.#options.push!.subject, { fetch: this.#options.push!.fetch });
+  }
+
+  async #pushApns(subscription: ApnsSubscription, message: { from: string; to: string; sealed: unknown }): Promise<{ ok: boolean; gone: boolean; status: number; why?: string }> {
+    const apns = await this.#apnsSender();
+    if (!apns) return { ok: false, gone: false, status: 0, why: 'no key for Apple here' };
+    const { apnsPayload } = await import('./apns.ts');
+    return apns.send(subscription, apnsPayload(message));
   }
 
   /** A new invitation: for one account, or for `accounts` of them (one link to share). Only its hash is kept. */
@@ -965,11 +992,24 @@ export class StorageNode {
         }
         case 'push.subscribe': {
           if (!this.#options.push) return no('this storage node sends no pushes');
+          // The phone app: its device token from Apple, in place of a browser's subscription (apns.ts). Each address is a place's own.
+          if (m.apns !== undefined) {
+            const { isApnsToken } = await import('./apns.ts');
+            if (!isApnsToken(m.apns)) return no("that isn't a phone app's registration");
+            if (!(await this.#apnsSender())) return no('this storage node sends no pushes to the phone app');
+            const push = (mine.file.push ??= {});
+            if (Object.keys(push).length >= MAX_PUSH_ADDRESSES) return no('this account has as many push addresses as it may: drop one first');
+            const address = randomBytes(18).toString('base64url');
+            push[address] = { apns: m.apns, ...(m.sandbox === true ? { sandbox: true as const } : {}), created: new Date().toISOString(), scoped: true };
+            this.#pushes.set(address, mine.file.id);
+            this.#save(mine);
+            return channel.send({ t: 'ok', address });
+          }
           const { isPushEndpoint } = await import('./webpush.ts');
           if (!isText(m.endpoint, 1024) || !isText(m.p256dh, 200) || !isText(m.auth, 100) || !isPushEndpoint(m.endpoint, this.#options.push.endpoints)) return no("that isn't a browser's push subscription");
           const push = (mine.file.push ??= {});
           // The same browser again: the address it has. A place's own address (scoped) is always a new one.
-          const again = !m.scoped && Object.entries(push).find(([, s]) => s.endpoint === m.endpoint && !s.scoped);
+          const again = !m.scoped && Object.entries(push).find(([, s]) => 'endpoint' in s && s.endpoint === m.endpoint && !s.scoped);
           if (again) return channel.send({ t: 'ok', address: again[0] });
           if (Object.keys(push).length >= MAX_PUSH_ADDRESSES) return no('this account has as many push addresses as it may: drop one first');
           const address = randomBytes(18).toString('base64url');

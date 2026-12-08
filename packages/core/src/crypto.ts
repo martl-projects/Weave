@@ -199,6 +199,12 @@ export function openBox(secretKey: Uint8Array, publicKey: Uint8Array, box: Box):
   return open(key, box as Sealed, 'weave/box/v2');
 }
 
+/**
+ * The X25519 pair a box to this key is opened with (X25519 alone, as push notices are sealed): for something that opens
+ * boxes without the rest of Weave, like the phone app's notification extension, which is given these two and no more.
+ */
+export const boxKeys = (secretKey: Uint8Array, publicKey: Uint8Array): { secretKey: Uint8Array; publicKey: Uint8Array } => ({ secretKey: ed25519.utils.toMontgomerySecret(secretKey), publicKey: ed25519.utils.toMontgomery(publicKey) });
+
 const boxKey = (shared: Uint8Array, epk: Uint8Array, recipientX: Uint8Array): Uint8Array =>
   sha256(concat(utf8('weave/box-key/v1'), shared, epk, recipientX));
 

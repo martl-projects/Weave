@@ -3,6 +3,7 @@ import Capacitor
 import Foundation
 import Security
 import UIKit
+import UserNotifications
 
 /// Runs the phone app's worker (worklet/main.ts, packed into
 /// public/worklet.ios.bundle) on Bare and carries its lines: post() sends one
@@ -22,6 +23,10 @@ public class WeaveWorkerPlugin: CAPPlugin, CAPBridgedPlugin {
     private var partial = Data()
     private var outbox: [Data] = []
     private var writing = false
+    /// The folder the app shares with its notification extension (App.entitlements names the group): the worker keeps
+    /// the push keys there, which is all the extension reads. Nil while the app has no such group.
+    public static let group = "group.app.weave.companion"
+
     /// IPC callbacks come on bare-kit's own queue; everything here goes through this one.
     private let queue = DispatchQueue(label: "app.weave.worker")
 
@@ -66,6 +71,7 @@ public class WeaveWorkerPlugin: CAPPlugin, CAPBridgedPlugin {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("weave").path
         // And the key of this device that seals the home's key: in the Keychain, never in a backup or on another device.
         var first: [String: Any] = ["op": "start", "dir": dir]
+        if let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WeaveWorkerPlugin.group) { first["shared"] = shared.path }
         if let key = WeaveWorkerPlugin.deviceKey() { first["deviceKey"] = key.base64EncodedString() }
         let start = try? JSONSerialization.data(withJSONObject: first)
         send((start ?? Data()) + Data("\n".utf8))
@@ -82,6 +88,24 @@ public class WeaveWorkerPlugin: CAPPlugin, CAPBridgedPlugin {
         center.addObserver(forName: .capacitorOpenUniversalLink, object: nil, queue: nil) { [weak self] notification in
             guard let opened = notification.object as? [String: Any], let url = opened["url"] as? URL, url.scheme == "https" else { return }
             self?.notifyListeners("link", data: ["url": url.absoluteString], retainUntilConsumed: true)
+        }
+        // Pushes while the app is closed (docs/web-push.md, stage 5): once the person allows notifications, Apple gives
+        // the app a token (AppDelegate passes it on), and the worker registers it at its storage node. A build from
+        // Xcode gets its token from Apple's sandbox, which the storage node must know.
+        center.addObserver(forName: .capacitorDidRegisterForRemoteNotifications, object: nil, queue: nil) { [weak self] notification in
+            guard let token = notification.object as? Data else { return }
+            var message: [String: Any] = ["op": "push", "token": token.map { String(format: "%02x", $0) }.joined()]
+            #if DEBUG
+            message["sandbox"] = true
+            #endif
+            if let line = try? JSONSerialization.data(withJSONObject: message) { self?.send(line + Data("\n".utf8)) }
+        }
+        center.addObserver(forName: .capacitorDidFailToRegisterForRemoteNotifications, object: nil, queue: nil) { notification in
+            CAPLog.print("WeaveWorker: Apple gave no push token: \(String(describing: notification.object))")
+        }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+            guard granted else { return }
+            DispatchQueue.main.async { UIApplication.shared.registerForRemoteNotifications() }
         }
         center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: nil) { [weak self] _ in self?.worklet?.suspend() }
         center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: nil) { [weak self] _ in self?.worklet?.resume() }

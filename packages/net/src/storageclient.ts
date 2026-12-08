@@ -285,6 +285,11 @@ export class StorageClient {
     return (await this.#ask({ t: 'push.subscribe', ...subscription, ...(scoped ? { scoped: true } : {}) })).address as string;
   }
 
+  /** The phone app's registration at Apple in (its device token), a new address out (docs/web-push.md, stage 5). */
+  async pushSubscribeApns(token: string, sandbox?: boolean): Promise<string> {
+    return (await this.#ask({ t: 'push.subscribe', apns: token, ...(sandbox ? { sandbox: true } : {}) })).address as string;
+  }
+
   async pushDrop(address: string): Promise<void> {
     await this.#ask({ t: 'push.drop', address });
   }

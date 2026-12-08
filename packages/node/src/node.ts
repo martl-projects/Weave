@@ -917,6 +917,11 @@ export class WeaveNode implements Backend {
     return this.#holder.info()!;
   }
 
+  /** Ask the storage node this node's places are held at something, as its account there (Holder.ask). */
+  atHolder<T>(...args: Parameters<Holder['ask']>): Promise<T> {
+    return this.#holder.ask(...args) as Promise<T>;
+  }
+
   async heldAt(): Promise<HeldAtInfo | null> {
     return this.#holder.info() ?? null;
   }

@@ -28,6 +28,7 @@ const importsOf = (file: string): string[] => [...readFileSync(join(root, file),
 /** The files that import node:* today. Shrinks as the split goes on; never grows by accident. */
 const MAY_USE_NODE = [
   'api.ts',
+  'apns.ts',
   'appapi.ts',
   'appinstall.ts',
   'applaunch.ts',

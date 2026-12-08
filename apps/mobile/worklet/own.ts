@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { errorToWire } from '@weave/core';
-import { keepReconciling, linkToken, loadConfig, openLink, PHONE_METHODS, readBrowserLink, resolveHome, saveConfig, useDeviceKey, WeaveNode, type BrowserHandover } from '@weave/node';
+import { filePushHost, keepReconciling, linkToken, loadConfig, openLink, PHONE_METHODS, readBrowserLink, resolveHome, saveConfig, useDeviceKey, WeaveNode, type BrowserHandover } from '@weave/node';
 import { webMethods } from '../../web/src/methods.ts';
 import { serviceSaid, useShipped } from './host/runtime.ts';
 import { serveLensRequest, type LensFile } from './lens-http.ts';
@@ -21,6 +21,7 @@ import bundle from '../../../weave.bundle.json' with { type: 'json' };
  *                    {id, op: 'lensBase', release}        → where a board's client service's view is served here
  *                    {id, op: 'fileBase'}                 → where a large file is served here, by range
  *                    {op: 'wake'}                        the app is in front again
+ *                    {op: 'push', token, sandbox?}        the app's registration at Apple (nothing: pushes are off)
  *                    {op: 'service', key, …}              what a component running on the screen said
  *   worker → screen  {id, result} | {id, error, name?, values?}
  *                    {event}                              the node's live events
@@ -99,6 +100,10 @@ export class Own {
   #node?: WeaveNode;
   #stopReconciling?: () => void;
   #watching?: AbortController;
+  /** Where the app's notification extension reads the push keys: a folder the two share, or the app's own. */
+  #shared?: string;
+  /** The app's registration at Apple, once it said so. */
+  #apple?: { token: string; sandbox: boolean };
   // A node of its own has its own account at a storage node (a browser's has one from the start, a paired phone none).
   #allowed: ReadonlySet<string> = new Set([...webMethods(PHONE_METHODS), 'heldAt', 'holdAt', 'stopHolding', ...OWN_MORE]);
   /** Where boards' client services' views are served on this phone, and the screen's connections to it. */
@@ -149,14 +154,35 @@ export class Own {
     this.#watching = new AbortController();
     void node.watch((item) => this.#deps.send({ event: item }), this.#watching.signal);
     this.#stopReconciling = keepReconciling(node);
+    this.#pushes();
     // Without a network the screens work on what the phone has; it looks again when the app comes to the front.
     void node.goOnline().catch((error: Error) => console.error(`weave: not online: ${error.message}`));
+  }
+
+  /**
+   * Pushes while the app is closed (docs/web-push.md, stage 5): with the app's registration at Apple, the node keeps an
+   * address and a key for each place, in a file the notification extension reads (packages/node pushfile.ts). Without
+   * one, every address is taken back.
+   */
+  #pushes(): void {
+    const node = this.#node;
+    if (!node) return;
+    const apple = this.#apple;
+    const file = join(this.#shared ?? this.#dir!, 'push.json');
+    // Written whole or not at all: the extension may read while this writes.
+    const write = (text: string) => {
+      writeFileSync(file + '.part', text);
+      renameSync(file + '.part', file);
+    };
+    const host = apple && filePushHost({ read: () => (existsSync(file) ? String(readFileSync(file, 'utf8')) : undefined), write, ask: (act) => node.atHolder(act), relay: () => node.holder()?.storage, token: apple.token, sandbox: apple.sandbox });
+    void node.pushTargets.setHost(host).catch((error: Error) => console.error('weave: pushes: ' + error.message));
   }
 
   async #do(op: unknown, message: Record<string, unknown>): Promise<unknown> {
     if (op === 'start') {
       this.#dir = join(String(message.dir), 'home');
       this.#bootstrap = message.bootstrap as Array<{ host: string; port: number }> | undefined;
+      if (typeof message.shared === 'string' && message.shared) this.#shared = message.shared;
       mkdirSync(this.#dir, { recursive: true });
       this.#shipped = shippedIn(String(message.dir));
       // The key the app keeps in the phone's keystore seals the home's key; without one the home says it isn't protected.
@@ -169,6 +195,13 @@ export class Own {
         console.log(`weave: the account opened in ${Date.now() - began} ms, with ${node.replica.events().length} events held`);
         this.#adopt(node);
       }
+      return;
+    }
+    // From the native side, whenever Apple gave the app a token (or took the permission away): no question, no answer.
+    if (op === 'push') {
+      const token = typeof message.token === 'string' && /^[0-9a-f]{64,200}$/.test(message.token) ? message.token : undefined;
+      this.#apple = token ? { token, sandbox: message.sandbox === true } : undefined;
+      this.#pushes();
       return;
     }
     const dir = this.#dir;

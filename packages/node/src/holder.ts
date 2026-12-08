@@ -82,6 +82,22 @@ export class Holder {
     return record && { storage: record.storage, connected: !!this.#session, ...(this.#why && !this.#session ? { why: this.#why } : {}) };
   }
 
+  /**
+   * Ask the storage node something as this node's account, over a connection of its own (push addresses: pushfile.ts).
+   * `storage` is where it is, which is the relay its addresses are at.
+   */
+  async ask<T>(act: (client: StorageClient, storage: string) => Promise<T>): Promise<T> {
+    const record = this.#record();
+    if (!record) throw new Error("this Weave's places are held nowhere yet");
+    const client = await StorageClient.connect(await this.#core.socket(record.storage, record.page));
+    try {
+      await client.signIn(accountOf(record.account));
+      return await act(client, record.storage);
+    } finally {
+      client.close();
+    }
+  }
+
   /** The session with the storage node, while there is one (counted with the node's peers). */
   get session(): PeerSession2 | undefined {
     return this.#session;
