@@ -20,6 +20,8 @@ export function LinkedBrowsers({ keys }: { keys: KeyInfo[] }) {
   const browsers = keys.filter((k) => k.name?.startsWith('browser:') && !(k.revokedAfter !== undefined && k.events === 0));
   const [name, setName] = useState('');
   const [made, setMade] = useState<{ link: string; name: string; svg: string }>();
+  // The key shows in the list at once, the code only when the handover is at the storage node: a big account's takes a while.
+  const [linking, setLinking] = useState(false);
   return (
     <fieldset>
       <legend>{t('browsers.legend')}</legend>
@@ -59,7 +61,8 @@ export function LinkedBrowsers({ keys }: { keys: KeyInfo[] }) {
           <input className="grow" placeholder={t('browser.name.placeholder')} value={name} maxLength={32} onChange={(e) => setName(e.target.value)} />
           <AsyncButton
             onClick={async () => {
-              const linked = await attempt(() => api<{ link: string; name: string }>('linkBrowser', { url: WEB, storage: STORAGE, name }));
+              setLinking(true);
+              const linked = await attempt(() => api<{ link: string; name: string }>('linkBrowser', { url: WEB, storage: STORAGE, name })).finally(() => setLinking(false));
               if (!linked) return;
               const svg = await QRCode.toString(linked.link, { type: 'svg', margin: 1, errorCorrectionLevel: 'M', color: { dark: '#000000', light: '#ffffff' } });
               setMade({ ...linked, svg });
@@ -69,6 +72,12 @@ export function LinkedBrowsers({ keys }: { keys: KeyInfo[] }) {
           >
             {t('browser.link')}
           </AsyncButton>
+        </div>
+      )}
+      {linking && (
+        <div className="field-row-stacked" role="status">
+          <progress className="wide" aria-label={t('browser.linking')} />
+          <p className="small muted">{t('browser.linking')}</p>
         </div>
       )}
     </fieldset>

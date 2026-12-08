@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { errorToWire } from '@weave/core';
-import { filePushHost, keepReconciling, linkToken, loadConfig, openLink, PHONE_METHODS, readBrowserLink, resolveHome, saveConfig, useDeviceKey, WeaveNode, type BrowserHandover } from '@weave/node';
+import { filePushHost, keepReconciling, linkToken, loadConfig, openLink, PHONE_METHODS, readBrowserLink, resolveHome, saveConfig, useDeviceKey, WEAVE_WEB, WeaveNode, type BrowserHandover } from '@weave/node';
 import { webMethods } from '../../web/src/methods.ts';
 import { serviceSaid, useShipped } from './host/runtime.ts';
 import { serveLensRequest, type LensFile } from './lens-http.ts';
@@ -26,6 +26,8 @@ import bundle from '../../../weave.bundle.json' with { type: 'json' };
  *                    {op: 'service', key, …}              what a component running on the screen said
  *   worker → screen  {id, result} | {id, error, name?, values?}
  *                    {event}                              the node's live events
+ *                    {restoring: {stage, done?, total?}}  how far an account from a link is
+ *                    {log: {level, text}}                 what the worker wrote to its console (own-main.ts)
  *                    {service} | {serviceCall} | {serviceStop}   a WebAssembly component to run there (host/runtime.ts)
  *
  * The native side sends {op: 'start', dir} first: where the home is (`bootstrap` with it: a test network's DHT).
@@ -42,8 +44,12 @@ async function handoverAt(storage: string, secret: Uint8Array): Promise<BrowserH
   });
   if (res.status === 404) throw new Error('this link was opened already, or is older than 15 minutes: make a new one on your computer');
   if (!res.ok) throw new Error(`the storage node didn't answer (${res.status})`);
+  // How big it is and how long each step takes, where a phone's log is read: a big account's takes a phone a while.
+  const began = Date.now();
+  const sealed = await res.text();
+  console.log(`weave: the link's handover came, ${(sealed.length / 1024 / 1024).toFixed(1)} MB in ${Date.now() - began} ms`);
   try {
-    return openLink<BrowserHandover>(secret, await res.text());
+    return openLink<BrowserHandover>(secret, sealed);
   } catch {
     throw new Error("that link doesn't open what's there: make a new one on your computer");
   }
@@ -97,6 +103,8 @@ export class Own {
   #deps: OwnDeps;
   #dir?: string;
   #bootstrap?: Array<{ host: string; port: number }>;
+  /** The storage node whose relay the node goes through when it reaches no peer: Weave Web's, or a check's own. */
+  #relay?: string;
   #shipped?: string;
   #node?: WeaveNode;
   #stopReconciling?: () => void;
@@ -152,6 +160,14 @@ export class Own {
       node.config = { ...loadConfig(resolveHome(this.#dir!)), bootstrap: this.#bootstrap };
       saveConfig(resolveHome(this.#dir!), node.config);
     }
+    // From a mobile network a phone reaches the DHT and nobody on it: then it goes through a relay (packages/node
+    // relayed.ts), which needs no account. Weave Web's storage node has one; a check names its own, or none.
+    const relay = this.#relay ?? (this.#bootstrap?.length ? undefined : WEAVE_WEB.storage);
+    if (node.config.relay !== relay) {
+      const { relay: _before, ...rest } = loadConfig(resolveHome(this.#dir!));
+      node.config = { ...rest, ...(relay ? { relay } : {}) };
+      saveConfig(resolveHome(this.#dir!), node.config);
+    }
     this.#watching = new AbortController();
     void node.watch((item) => this.#deps.send({ event: item }), this.#watching.signal);
     this.#stopReconciling = keepReconciling(node);
@@ -184,6 +200,9 @@ export class Own {
       this.#dir = join(String(message.dir), 'home');
       this.#bootstrap = message.bootstrap as Array<{ host: string; port: number }> | undefined;
       if (typeof message.shared === 'string' && message.shared) this.#shared = message.shared;
+      if (typeof message.relay === 'string' && message.relay) this.#relay = message.relay;
+      // A check doesn't wait as long as a phone does before it takes the relay.
+      if (typeof message.relayAfterMs === 'number') WeaveNode.relayAfterMs = message.relayAfterMs;
       mkdirSync(this.#dir, { recursive: true });
       this.#shipped = shippedIn(String(message.dir));
       // The key the app keeps in the phone's keystore seals the home's key; without one the home says it isn't protected.
@@ -226,7 +245,13 @@ export class Own {
         // gets the key that computer made for it, and the words stay where they are.
         const link = readBrowserLink(String(message.words ?? ''));
         if (link) {
-          this.#adopt(await WeaveNode.fromBrowserLink(await handoverAt(link.storage, link.secret), dir));
+          // The screen says how far it is: fetching, then taking, with how much of how much.
+          this.#deps.send({ restoring: { stage: 'fetch' } });
+          const handover = await handoverAt(link.storage, link.secret);
+          const began = Date.now();
+          console.log(`weave: the handover is open: ${handover.events.length} events of the account, ${handover.spaces.length} places, ${handover.recent?.length ?? 0} events of theirs`);
+          this.#adopt(await WeaveNode.fromBrowserLink(handover, dir, (done, total) => this.#deps.send({ restoring: { stage: 'take', done, total } })));
+          console.log(`weave: the account from the link was taken in ${Date.now() - began} ms`);
           return;
         }
         const bootstrap = this.#bootstrap;

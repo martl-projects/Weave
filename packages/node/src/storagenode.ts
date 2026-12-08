@@ -62,6 +62,15 @@ const MAX_GUESTS = 2000;
 export const OPEN_INVITE = 'open';
 
 /** Sign-up without an invitation: new accounts a day in all, and a day from one address. */
+/**
+ * The relay for anyone (relay.json): a node that reaches no peer itself gets to the DHT through here, without an
+ * account. It costs this node's line, not its disk: so many at once, and so many of them from one address.
+ */
+export interface OpenRelay {
+  atOnce: number;
+  perAddress: number;
+}
+
 export interface OpenSignup {
   perDay: number;
   perAddress: number;
@@ -651,6 +660,55 @@ export class StorageNode {
     if (!existsSync(path)) return undefined;
     const read = JSON.parse(readFileSync(path, 'utf8')) as Partial<OpenSignup>;
     return typeof read.perDay === 'number' && typeof read.perAddress === 'number' ? { perDay: read.perDay, perAddress: read.perAddress } : undefined;
+  }
+
+  /** The relay for anyone, or not (undefined): so many at once, a few from one address. */
+  static relayIn(dir: string, settings?: OpenRelay): OpenRelay | undefined {
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, 'relay.json');
+    if (!settings) rmSync(path, { force: true });
+    else {
+      if (![settings.atOnce, settings.perAddress].every((n) => Number.isInteger(n) && n > 0)) throw new Error('relayed at once, and from one address, are whole numbers above 0');
+      writeJson(path, settings);
+    }
+    return StorageNode.relaySettingsIn(dir);
+  }
+
+  /** Whether this folder's node relays for anyone: read each time, another process may change it. */
+  static relaySettingsIn(dir: string): OpenRelay | undefined {
+    const path = join(dir, 'relay.json');
+    if (!existsSync(path)) return undefined;
+    const read = JSON.parse(readFileSync(path, 'utf8')) as Partial<OpenRelay>;
+    return typeof read.atOnce === 'number' && typeof read.perAddress === 'number' ? { atOnce: read.atOnce, perAddress: read.perAddress } : undefined;
+  }
+
+  /** Whoever is relayed without an account, by address. */
+  readonly #openRelays = new Map<string, number>();
+
+  /**
+   * The relay for a node without an account here (storageserver.ts, /dht with no ticket), if this node relays for
+   * anyone and has room: `done` when its connection ends.
+   */
+  relayOpenFor(address: string): { dht: HyperDHT; done(): void } | undefined {
+    const settings = StorageNode.relaySettingsIn(this.#dir);
+    const dht = this.#options.network.dht?.();
+    if (!settings || !dht) return undefined;
+    const fromHere = this.#openRelays.get(address) ?? 0;
+    let all = 0;
+    for (const n of this.#openRelays.values()) all += n;
+    if (fromHere >= settings.perAddress || all >= settings.atOnce) return undefined;
+    this.#openRelays.set(address, fromHere + 1);
+    let given = false;
+    return {
+      dht,
+      done: () => {
+        if (given) return;
+        given = true;
+        const left = (this.#openRelays.get(address) ?? 1) - 1;
+        if (left > 0) this.#openRelays.set(address, left);
+        else this.#openRelays.delete(address);
+      },
+    };
   }
 
   /** Whether new accounts come without an invitation here: what `GET /open` says, so a page asks for none. */

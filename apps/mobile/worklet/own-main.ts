@@ -22,6 +22,21 @@ const report = (error: unknown) => send({ fatal: error instanceof Error ? (error
 Bare.on('uncaughtException', report);
 Bare.on('unhandledRejection', report);
 
+// What the node says of itself (how long opening took, why it isn't online) goes to the screen's console too: that is
+// the log a phone's developer reads (Xcode, logcat), and the worker's own output doesn't reach it (8.12.2026: a phone
+// that synced with nobody said nothing of why).
+for (const level of ['log', 'warn', 'error'] as const) {
+  const plain = console[level].bind(console);
+  console[level] = (...args: unknown[]) => {
+    plain(...args);
+    try {
+      send({ log: { level, text: args.map((a) => (a instanceof Error ? (a.stack ?? a.message) : typeof a === 'string' ? a : JSON.stringify(a))).join(' ').slice(0, 2000) } });
+    } catch {
+      // nothing to say it with
+    }
+  };
+}
+
 // The node's WebAssembly components run on the screen: its line is this one.
 useScreen(send);
 

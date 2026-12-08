@@ -32,6 +32,8 @@ const { values, positionals } = parseArgs({
     off: { type: 'boolean', default: false },
     'per-day': { type: 'string' },
     'per-address': { type: 'string', default: '3' },
+    'at-once': { type: 'string' },
+    'relay-per-address': { type: 'string', default: '2' },
   },
 });
 
@@ -63,6 +65,11 @@ if (command === 'invite') {
   const settings = values.off ? undefined : values['per-day'] ? { perDay: Number(values['per-day']), perAddress: Number(values['per-address']) } : StorageNode.openSettingsIn(resolve(dir));
   const now = values.off || values['per-day'] ? StorageNode.openIn(resolve(dir), settings) : settings;
   console.log(now ? `new accounts without an invitation: ${now.perDay} a day, ${now.perAddress} a day from one address` : 'new accounts come by invitation');
+} else if (command === 'relay') {
+  // The relay for anyone: weave-storage relay --at-once 50 [--per-address 2], or --off; alone, it says how it is.
+  const settings = values.off ? undefined : values['at-once'] ? { atOnce: Number(values['at-once']), perAddress: Number(values['relay-per-address']) } : StorageNode.relaySettingsIn(resolve(dir));
+  const now = values.off || values['at-once'] ? StorageNode.relayIn(resolve(dir), settings) : settings;
+  console.log(now ? `the relay is for anyone: ${now.atOnce} at once, ${now.perAddress} from one address` : 'the relay is for accounts here only');
 } else if (command === 'stats-token') {
   console.log(StorageNode.statsTokenIn(resolve(dir)));
 } else if (command === 'run') {

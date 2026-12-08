@@ -35,6 +35,9 @@ const Worker = registerPlugin<WorkerPlugin>('WeaveWorker', { web: () => import('
 const pending = new Map<number, { resolve(value: unknown): void; reject(error: Error): void }>();
 const listeners = new Set<(item: FeedItem) => void>();
 let next = 1;
+/** How far an account from a link is (the worker says so while it works). */
+type RestoreProgress = { stage: 'fetch' | 'take'; done?: number; total?: number };
+const restoring = new Set<(progress: RestoreProgress) => void>();
 
 void Worker.addListener('message', ({ message }) => {
   const m = JSON.parse(message) as Record<string, unknown>;
@@ -46,6 +49,12 @@ void Worker.addListener('message', ({ message }) => {
     else call?.resolve(m.result);
   } else if ('event' in m) {
     for (const listener of listeners) listener(m.event as FeedItem);
+  } else if (m.log) {
+    // The worker's own lines, where a phone's log is read.
+    const { level, text } = m.log as { level: 'log' | 'warn' | 'error'; text: string };
+    console[level === 'error' ? 'error' : level === 'warn' ? 'warn' : 'log'](`worker: ${text}`);
+  } else if (m.restoring) {
+    for (const listener of restoring) listener(m.restoring as RestoreProgress);
   } else if (typeof m.fatal === 'string') {
     console.error('Weave worker:', m.fatal);
   } else if (m.service) {
@@ -154,9 +163,13 @@ function askFileBase(tries = 20): void {
   if (tries > 1) setTimeout(() => !answered && askFileBase(tries - 1), 500);
 }
 
-const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'leavePhone' | 'scanLink' | 'fileBase' | 'openApp'> = {
+const own: Pick<Bridge, 'state' | 'init' | 'restore' | 'call' | 'ownPhone' | 'leavePhone' | 'scanLink' | 'onRestoring' | 'fileBase' | 'openApp'> = {
   ownPhone: true,
   scanLink: scan,
+  onRestoring: (listener) => {
+    restoring.add(listener);
+    return () => void restoring.delete(listener);
+  },
   // The screens start again as on a phone that never had an account.
   leavePhone: () => ask<void>('leave').then(() => location.reload()),
   // A website the node visits is on a local port of the worker's, which tunnels it to its host: it opens in a browser
@@ -230,13 +243,13 @@ if (WEAVE_OWN_NODE) {
   askFileBase();
   document.addEventListener('visibilitychange', () => !document.hidden && askFileBase(1));
   // One short line of how the node is doing, where a phone's log is read (Xcode, logcat): shortly after the start, when
-  // the app comes to the front, and every two minutes while it is there. Nothing of what the account holds is in it.
+  // the app comes to the front, and every half minute while it is there. Nothing of what the account holds is in it.
   const sayStatus = () =>
     void ask<Record<string, unknown>>('call', { method: 'status', args: [] }).then(
       (s) => console.log(`weave: online ${s.online}, peers ${s.peers}, groups ${s.groups}, projects ${s.projects}, logs ${s.logs}, events ${s.events}, pending ${s.pending}, keys in ${s.keystore}${s.keystoreWarning ? ' (unprotected)' : ''}`),
       () => {}, // no account yet
     );
   setTimeout(sayStatus, 8000);
-  setInterval(() => !document.hidden && sayStatus(), 120_000);
+  setInterval(() => !document.hidden && sayStatus(), 30_000);
   document.addEventListener('visibilitychange', () => !document.hidden && setTimeout(sayStatus, 3000));
 }

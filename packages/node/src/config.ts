@@ -50,6 +50,11 @@ export interface Config {
    */
   holdAtLinks?: true;
   /**
+   * A storage node whose relay this node goes through when it reaches the DHT and no peer on it (relayed.ts): a phone
+   * on a mobile network. Tried directly first, each time it goes online.
+   */
+  relay?: string;
+  /**
    * This node is its person's front door: it's found at the public meeting point (the one `weave contact --door` links
    * give out) and lets in whoever comes through it. Unset: an always-on node is one, a person's computer isn't.
    */

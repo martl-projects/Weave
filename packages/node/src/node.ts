@@ -237,6 +237,7 @@ import type { SpaceStorage } from './ports.ts';
 import { startDeviceSignIn } from './devicecode.ts';
 import { KIND_PROFILE, meetTopic, meetSecretOf } from './shared.ts';
 import { PushTargets } from './pushtargets.ts';
+import { relayedDht } from './relayed.ts';
 
 
 /** A space you don't want on Home, sealed to yourself; the latest per space counts. */
@@ -1498,22 +1499,39 @@ export class WeaveNode implements Backend {
     return recent;
   }
 
-  /** Set up a browser's home from a link's handover (linkBrowser): the person, with the key it was given. */
-  static async fromBrowserLink(handover: BrowserHandover, dir: string): Promise<WeaveNode> {
+  /**
+   * Set up a browser's home from a link's handover (linkBrowser): the person, with the key it was given. A big account's
+   * takes a phone minutes: `said` hears how far it is, and the work pauses between pieces so that it can be told.
+   */
+  static async fromBrowserLink(handover: BrowserHandover, dir: string, said?: (done: number, total: number) => void): Promise<WeaveNode> {
     const home = resolveHome(dir);
     if (loadIdentity(home)) throw new Error(`an identity already exists in ${home.dir}`);
     const keys = { publicKey: b64u.decode(handover.publicKey), secretKey: b64u.decode(handover.secretKey) };
     saveEncryptionKeys(home, handover.encryption.map((k) => ({ did: k.did, keys: { publicKey: b64u.decode(k.publicKey), secretKey: b64u.decode(k.secretKey) } })));
     saveDevice(home, { author: handover.person, did: didFromPublicKey(keys.publicKey), keys });
     const node = WeaveNode.open(home.dir);
-    for (const event of handover.events) node.replica.ingest(event);
+    const total = handover.events.length + (handover.recent?.length ?? 0);
+    const PIECE = 300;
+    const pause = async (done: number) => {
+      if (!said) return;
+      said(done, total);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    };
+    for (let at = 0; at < handover.events.length; at += PIECE) {
+      for (const event of handover.events.slice(at, at + PIECE)) node.replica.ingest(event);
+      await pause(Math.min(at + PIECE, handover.events.length));
+    }
     if (node.replica.authority.grant(node.identity.did)?.author !== handover.person) {
       await node.close();
       throw new Error("the link doesn't vouch for this browser's key: link it again");
     }
     for (const space of handover.spaces) if (space?.id && !node.#spaces.has(space.id)) await node.#kernel.addSpace({ ...space, entry: { topics: [handover.person], bootstrap: [] } });
     // The newest of those spaces, from the computer that linked it: there to read at once.
-    if (handover.recent?.length) node.replica.batch(() => handover.recent!.forEach((item) => node.replica.ingest(item)));
+    const recent = handover.recent ?? [];
+    for (let at = 0; at < recent.length; at += PIECE) {
+      node.replica.batch(() => recent.slice(at, at + PIECE).forEach((item) => node.replica.ingest(item)));
+      await pause(handover.events.length + Math.min(at + PIECE, recent.length));
+    }
     return node;
   }
 
@@ -1801,9 +1819,59 @@ export class WeaveNode implements Backend {
   }
 
   /** Connect to peers and join all topics. */
+  /** How long a node with a relay (config.relay) looks for peers by itself before it goes through the relay; a test sets less. */
+  static relayAfterMs = 15_000;
+  /** Online through the relay now, and when to look whether that is needed. */
+  #relayed = false;
+  #relayCheck?: ReturnType<typeof setTimeout>;
+
+  /** Whether this node is on the DHT through its relay just now (status says so). */
+  get relayed(): boolean {
+    return this.#relayed && !!this.#swarm;
+  }
+
+  /**
+   * With a relay and nobody reached: online again, through the relay (relayed.ts). When the relay's line ends, directly
+   * again, and the same question a while later.
+   */
+  #viaRelayIfAlone(): void {
+    clearTimeout(this.#relayCheck);
+    const relay = this.config.relay;
+    if (!relay || this.#relayed) return;
+    this.#relayCheck = setTimeout(() => {
+      if (!this.#swarm || this.#swarm.sessions.size) return this.#viaRelayIfAlone();
+      void (async () => {
+        const again = async (relayed: boolean) => {
+          this.#relayed = relayed;
+          await this.goOffline();
+          await this.goOnline();
+        };
+        try {
+          this.#relayDht = await relayedDht(relay, () => {
+            if (!this.#relayed) return;
+            console.error('weave: the relay let go: looking for peers directly again');
+            this.#relayDht = undefined;
+            void again(false).catch(() => {});
+          });
+          console.log(`weave: no peer reached directly: online through the relay at ${new URL(relay).host}`);
+          await again(true);
+        } catch (error) {
+          console.error(`weave: ${(error as Error).message}`);
+          this.#relayDht = undefined;
+          this.#viaRelayIfAlone();
+        }
+      })();
+    }, WeaveNode.relayAfterMs);
+    (this.#relayCheck as { unref?(): void }).unref?.();
+  }
+  #relayDht?: unknown;
+
   async goOnline(): Promise<void> {
     if (this.#swarm) return;
-    this.#swarm = new SwarmNode(this.replica, this.config.bootstrap.length ? { bootstrap: this.config.bootstrap } : {}, this.blobs, this.sessionAccess(), this.files);
+    const through = this.#relayed && this.#relayDht ? { dht: this.#relayDht as never } : this.config.bootstrap.length ? { bootstrap: this.config.bootstrap } : {};
+    this.#swarm = new SwarmNode(this.replica, through, this.blobs, this.sessionAccess(), this.files);
+    this.#swarm.looksOnly = 'dht' in through;
+    this.#viaRelayIfAlone();
     this.#holder.start();
     await Promise.all(this.topics.map((topic) => this.#swarm!.join(topic, { announce: !this.#looksOnly(topic) })));
     // Reopen the rooms we host that are still open (their keys come from our own secret).
@@ -1847,6 +1915,7 @@ export class WeaveNode implements Backend {
     await this.#remote.close();
     await this.#live.close();
     this.#holder.stop();
+    clearTimeout(this.#relayCheck);
     await this.#swarm?.destroy();
     this.#swarm = undefined;
   }

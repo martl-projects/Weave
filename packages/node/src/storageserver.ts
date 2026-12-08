@@ -71,7 +71,9 @@ export function storageUpgrades(node: StorageNode, options: StorageServerOptions
     // A page from elsewhere gets no socket: the browser says truthfully where a page comes from.
     const origin = req.headers.origin ?? '';
     const relayOrigin = url.pathname === '/dht' && (options.relayOrigins ?? []).some((pattern) => originMatches(pattern, origin));
-    if (!origins.has(origin) && !relayOrigin) return refuse('403 Forbidden');
+    // The relay for anyone (no ticket) is for programs, which say no origin: a page gets it only from where pages may come.
+    const openRelay = url.pathname === '/dht' && !url.searchParams.get('ticket');
+    if (!origins.has(origin) && !relayOrigin && !(openRelay && !origin)) return refuse('403 Forbidden');
     const address = addressOf(req, options.behindProxy);
     const count = open.get(address) ?? 0;
     if (count >= max) return refuse('429 Too Many Requests');
@@ -81,6 +83,10 @@ export function storageUpgrades(node: StorageNode, options: StorageServerOptions
       if (left > 0) open.set(address, left);
       else open.delete(address);
     });
+    if (url.pathname === '/dht' && openRelay) {
+      // A node without an account, which reaches no peer itself: lookups and connections, within what this node set.
+      return relayOpenUpgrade(node, address, req, socket, head) ? undefined : refuse('429 Too Many Requests');
+    }
     if (url.pathname === '/dht') {
       // A browser's connections to websites, for a ticket its storage connection got (StorageNode.relayFor).
       return relayUpgrade(node, url.searchParams.get('ticket') ?? '', req, socket, head) ? undefined : refuse('403 Forbidden');
@@ -131,12 +137,29 @@ export function relayUpgrade(node: StorageNode, ticket: string, req: IncomingMes
   return true;
 }
 
+/** The relay for a node without an account (StorageNode.relayOpenFor): false where this node relays for nobody, or is full. */
+export function relayOpenUpgrade(node: StorageNode, address: string, req: IncomingMessage, socket: Duplex, head: Buffer): boolean {
+  const relayed = node.relayOpenFor(address);
+  if (!relayed) return false;
+  // A lookup on a DHT node that doesn't know the network yet ends with nothing: first it is part of it.
+  const known = (relayed.dht as unknown as { fullyBootstrapped?(): Promise<void> }).fullyBootstrapped?.() ?? Promise.resolve();
+  void Promise.all([loadRelay(), known.catch(() => undefined)]).then(([parts]) => parts).then(
+    ({ handleUpgrade, relayOver }) =>
+      handleUpgrade(req, socket, head, (ws) => {
+        ws.once('close', relayed.done);
+        relayOver(onlyConnecting(relayed.dht, true), ws);
+      }),
+    () => (relayed.done(), socket.destroy()),
+  );
+  return true;
+}
+
 /**
  * The DHT as the relay may use it: connections, to a website's host, and nothing else. Lookups and announcements end at
  * once with nothing, and a server never listens: a browser hosts nothing through a storage node, and nobody uses it to
  * look around the DHT.
  */
-function onlyConnecting(dht: HyperDHT): HyperDHT {
+function onlyConnecting(dht: HyperDHT, looking = false): HyperDHT {
   const nothing = () => {
     const query = new EventEmitter();
     setImmediate(() => query.emit('close'));
@@ -151,7 +174,11 @@ function onlyConnecting(dht: HyperDHT): HyperDHT {
   // A browser's handshake, one step at a time (oneStepAtATime).
   const connect = (publicKey: Buffer, options?: { createHandshake?: (...args: unknown[]) => Handshake }) =>
     dht.connect(publicKey, (options?.createHandshake ? { ...options, createHandshake: (...args: unknown[]) => oneStepAtATime(options.createHandshake!(...args)) } : options) as never);
-  return { connect, lookup: nothing, announce: nothing, lookupAndUnannounce: nothing, createServer: noServer } as unknown as HyperDHT;
+  // A node's own relay also looks topics up (who is in a place): it has to find its peers. Still no announcing and no
+  // listening: it is found by nobody through here.
+  const real = dht as unknown as { lookup(...args: unknown[]): unknown };
+  const lookup = looking ? real.lookup.bind(real) : nothing;
+  return { connect, lookup, announce: nothing, lookupAndUnannounce: nothing, createServer: noServer } as unknown as HyperDHT;
 }
 
 /** What HyperDHT asks of a handshake, as the relay's stand-in for a browser's does it. */

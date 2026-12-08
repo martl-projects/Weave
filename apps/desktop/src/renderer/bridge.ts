@@ -43,6 +43,8 @@ export interface Bridge {
   ownPhone?: boolean;
   /** On such a phone, leave it: everything of the account there goes, the account stays with the person's other devices. */
   leavePhone?(): Promise<void>;
+  /** On such a phone, while an account comes with a link: fetching its handover, then taking it, so much of so much. Returns how to stop listening. */
+  onRestoring?(listener: (progress: { stage: 'fetch' | 'take'; done?: number; total?: number }) => void): () => void;
   /** On such a phone: the code a computer shows for its link (Keys & devices, Link a browser), read with the camera; undefined if cancelled. */
   scanLink?(): Promise<string | undefined>;
   /** Set up a company account: the company's sign-in opens in the browser. Resolves to who was set up. */

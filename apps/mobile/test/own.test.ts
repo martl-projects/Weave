@@ -5,7 +5,8 @@ import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { PlanStore, StorageNode, storageServer, type StorageNetwork } from '@weave/node';
+import createTestnet from 'hyperdht/testnet.js';
+import { PlanStore, StorageNode, storageServer, swarmNetwork, WeaveNode, type StorageNetwork } from '@weave/node';
 import { people } from '../../../packages/node/test/helpers/people.ts';
 import { buildOwnWorker } from '../build-node.ts';
 
@@ -23,7 +24,7 @@ if (process.platform !== 'win32') chmodSync(bare, 0o755);
 const dir = mkdtempSync(join(tmpdir(), 'weave-own-worker-'));
 let packed: string;
 
-async function worker() {
+async function worker(home = dir, more: Record<string, unknown> = {}) {
   const server = createServer();
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const child = spawn(bare, [packed, String((server.address() as AddressInfo).port)], { stdio: ['ignore', 'inherit', 'inherit'] });
@@ -46,7 +47,7 @@ async function worker() {
     }
   });
   const write = (message: unknown) => socket.write(`${JSON.stringify(message)}\n`);
-  write({ op: 'start', dir, bootstrap: [{ host: '127.0.0.1', port: 9 }] });
+  write({ op: 'start', dir: home, bootstrap: [{ host: '127.0.0.1', port: 9 }], ...more });
   return {
     said,
     ask: <T = unknown>(op: string, fields: Record<string, unknown> = {}) =>
@@ -161,4 +162,86 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
     expect(await phone.ask('call', { method: 'spaces', args: [] })).not.toContainEqual(expect.objectContaining({ name: 'Friends' }));
     await phone.stop();
   }, 120_000);
+
+  it('takes an account from a computer with a link, as a browser does', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'weave-own-linked-'));
+    const store = mkdtempSync(join(tmpdir(), 'weave-own-storage-'));
+    const network = (): StorageNetwork => ({ join: async () => {}, leave: async () => {}, announce: () => {}, destroy: async () => {} });
+    const storage = await StorageNode.open({ dir: store, network });
+    // Its own address is the page it lets in: a free port, found first.
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const served = storageServer(storage, { origins: [url] });
+    await new Promise<void>((resolve) => served.listen(Number(new URL(url).port), '127.0.0.1', resolve));
+    const phone = await worker(home);
+    try {
+      const lena = person('lena');
+      await lena.createProject({ name: 'Garten' });
+      for (let i = 0; i < 40; i++) await lena.say({ space: 'Garten', text: 'Beet ' + i + ' ' + 'x'.repeat(2000) });
+      const linked = await lena.linkBrowser({ url, name: 'iphone' });
+      const began = Date.now();
+      await phone.ask('restore', { words: 'Scanned: ' + linked.link });
+      console.log('the link was followed in ' + (Date.now() - began) + ' ms');
+      expect(await phone.ask('state')).toEqual({ hasIdentity: true, name: 'lena', connected: true });
+      // The screen heard how far it was: fetching, then taking, up to all of it.
+      const heard = phone.said.flatMap((m) => (m.restoring ? [m.restoring as { stage: string; done?: number; total?: number }] : []));
+      expect(heard[0]).toEqual({ stage: 'fetch' });
+      expect(heard.at(-1)).toMatchObject({ stage: 'take', done: heard.at(-1)!.total });
+      expect(heard.at(-1)!.total).toBeGreaterThan(40);
+      expect((await phone.ask<Array<{ text: string }>>('call', { method: 'messages', args: ['Garten'] })).at(-1)?.text).toMatch(/^Beet 39 /);
+      // The link opens once.
+      await phone.ask('leave');
+      await expect(phone.ask('restore', { words: linked.link })).rejects.toThrow(/opened already/);
+    } finally {
+      await phone.stop();
+      served.closeAllConnections();
+      served.close();
+      await storage.close();
+      for (const folder of [home, store]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 120_000);
+
+  it('syncs with a computer through a relay when it reaches nobody itself, as from a mobile network', async () => {
+    const testnet = await createTestnet(3);
+    const home = mkdtempSync(join(tmpdir(), 'weave-own-relayed-'));
+    const store = mkdtempSync(join(tmpdir(), 'weave-own-relay-'));
+    const pcDir = mkdtempSync(join(tmpdir(), 'weave-own-pc-'));
+    // A storage node on the DHT that relays for anyone, and takes a link's handover.
+    StorageNode.relayIn(store, { atOnce: 5, perAddress: 2 });
+    const storage = await StorageNode.open({ dir: store, network: swarmNetwork({ bootstrap: testnet.bootstrap }) });
+    const served = storageServer(storage, { origins: [] });
+    await new Promise<void>((resolve) => served.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + (served.address() as AddressInfo).port;
+    // The computer, on the same DHT.
+    const pc = WeaveNode.init('martl', pcDir);
+    pc.config = { ...pc.config, bootstrap: testnet.bootstrap };
+    // The phone's own DHT is one nobody answers at: it reaches no peer, as from a mobile network.
+    const phone = await worker(home, { relay: url, relayAfterMs: 1500 });
+    try {
+      await pc.createProject({ name: 'Garten' });
+      await pc.say({ space: 'Garten', text: 'im Paket' });
+      await pc.goOnline();
+      const linked = await pc.linkBrowser({ url, name: 'iphone' });
+      await phone.ask('restore', { words: linked.link });
+      // Said after the link was made: it comes over the relay, or not at all.
+      await pc.say({ space: 'Garten', text: 'nach dem Link' });
+      let texts: string[] = [];
+      for (let i = 0; i < 300 && !texts.includes('nach dem Link'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        texts = (await phone.ask<Array<{ text: string }>>('call', { method: 'messages', args: ['Garten'] })).map((m) => m.text);
+      }
+      expect(texts).toContain('nach dem Link');
+      expect((await phone.ask<{ peers: number }>('call', { method: 'status', args: [] })).peers).toBeGreaterThan(0);
+    } finally {
+      await phone.stop();
+      await pc.close().catch(() => {});
+      served.closeAllConnections();
+      served.close();
+      await storage.close();
+      await testnet.destroy();
+      for (const folder of [home, store, pcDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 180_000);
 });

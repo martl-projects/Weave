@@ -99,6 +99,9 @@ export function Onboarding({ onDone }: { onDone(): void }) {
   const [words, setWords] = useState<string>();
   const [wrote, setWrote] = useState(false);
   const [restoring, setRestoring] = useState('');
+  // A phone with its own node says how far an account from a link is: a big one takes it minutes.
+  const [progress, setProgress] = useState<{ stage: 'fetch' | 'take'; done?: number; total?: number }>();
+  useEffect(() => bridge.onRestoring?.(setProgress), []);
   // A backup file to restore from, with the words: then nobody else has to be online.
   const [backupFile, setBackupFile] = useState('');
   const [busy, setBusy] = useState(false);
@@ -249,6 +252,13 @@ export function Onboarding({ onDone }: { onDone(): void }) {
           </div>
         )}
         {bridge.web && busy && <p className="small muted">{t('web.restore.waiting')}</p>}
+        {bridge.ownPhone && busy && (
+          <div className="field-row-stacked" role="status">
+            <progress className="wide" max={progress?.total || undefined} value={progress?.total ? progress.done ?? 0 : undefined} />
+            <p className="small">{progress?.stage === 'take' ? t('phone.restore.taking', { done: progress.done ?? 0, total: progress.total ?? 0 }) : t(progress?.stage === 'fetch' ? 'phone.restore.fetching' : 'onboard.restore.looking')}</p>
+            <p className="small muted">{t('phone.restore.stay')}</p>
+          </div>
+        )}
         {/* With a backup file, the words and the file are enough: everything it holds comes back, with nobody else online. */}
         {!bridge.web && !bridge.ownPhone && <div className="field-row-stacked">
           <label htmlFor="restore-backup">{t('onboard.restore.backup')}</label>

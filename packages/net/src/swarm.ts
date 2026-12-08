@@ -77,6 +77,13 @@ export class SwarmNode {
     for (const [name, discovery] of this.#discoveries) discovery.refresh({ client: true, server: !this.#lookOnly.has(name) }).catch(() => {});
   }
 
+  /**
+   * This swarm announces nowhere and only looks (set before the first join): one on the DHT through a relay, which
+   * announces for nobody. Hyperswarm looks a topic up with its announcement where it makes one, and the relay answers
+   * an announcement with nothing: so such a swarm found nobody at the places it would have announced at.
+   */
+  looksOnly = false;
+
   /** Topics only looked up, never announced on. */
   #lookOnly = new Set<string>();
 
@@ -86,7 +93,7 @@ export class SwarmNode {
    */
   async join(name: string, options: { announce?: boolean } = {}): Promise<void> {
     if (this.#discoveries.has(name)) return;
-    const server = options.announce !== false;
+    const server = !this.looksOnly && options.announce !== false;
     if (!server) this.#lookOnly.add(name);
     const discovery = this.swarm.join(topicFor(name), { server, client: true });
     this.#discoveries.set(name, discovery);
@@ -99,7 +106,7 @@ export class SwarmNode {
   /** Announce on a topic joined, or only look it up from now on (who holds a space for others changed). */
   setAnnounce(name: string, announce: boolean): void {
     const discovery = this.#discoveries.get(name);
-    if (!discovery || this.#lookOnly.has(name) === !announce) return;
+    if (!discovery || this.looksOnly || this.#lookOnly.has(name) === !announce) return;
     if (announce) this.#lookOnly.delete(name);
     else this.#lookOnly.add(name);
     discovery.refresh({ client: true, server: announce }).catch(() => {});
