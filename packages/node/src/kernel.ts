@@ -1532,6 +1532,40 @@ export class Kernel {
     return { kind: KIND_SEALED, scope: SELF_SCOPE, class: classOf(inner.kind), body: seal(key, inner as unknown as Json, `weave/self/v1:${this.node.identity.author}`) };
   }
 
+  /**
+   * What was opened already, by event: decoding everything again (a new key, a carry, a revocation: often, while a
+   * node syncs) opened every sealed event again, which is nearly all of what it costs: 7 s on a phone with 66,000
+   * events, several times in a row, and the node answered nobody meanwhile (martl's iPhone, 9.12.2026). An event's
+   * sealed body never changes, so what a key opened once it opens again: kept while the keys it could have been
+   * opened with are the ones held now (`with`), so nothing stays readable past its keys (a shredded epoch, a space
+   * left). And kept only as long as a pass still opens it (`pass`): what was forgotten or let go leaves with the next.
+   */
+  #opened = new Map<string, { with: string; inner: Inner; pass: number }>();
+  #openedPass = 0;
+  /** How many events were opened anew, and how many were taken as opened before: a long pass says so, and a test asks. */
+  readonly openings = { fresh: 0, kept: 0 };
+
+  #openedWith(id: string, held: string, open: () => Inner | undefined): Inner | undefined {
+    const had = this.#opened.get(id);
+    if (had && had.with === held) {
+      had.pass = this.#openedPass;
+      this.openings.kept++;
+      return had.inner;
+    }
+    const inner = open();
+    this.openings.fresh++;
+    if (inner) this.#opened.set(id, { with: held, inner, pass: this.#openedPass });
+    else if (had) this.#opened.delete(id);
+    return inner;
+  }
+
+  /** A space's event, opened with the space's own keys (core's openIn), once per event and keys. */
+  #openIn(space: StoredSpace, event: WeaveRecord): Inner | undefined {
+    const epoch = String((event.body as { epoch?: unknown } | null)?.epoch);
+    const alternates = space.alternates?.[epoch];
+    return this.#openedWith(event.id, `${space.id}|${space.keys[epoch] ?? ''}${alternates?.length ? `|${alternates.join(',')}` : ''}`, () => openIn(space, event));
+  }
+
   decode(event: WeaveRecord): Decoded | undefined {
     const decoded = this.decodeInner(event);
     return decoded && { ...decoded, id: event.id };
@@ -1547,7 +1581,8 @@ export class Kernel {
       if (event.author !== this.node.identity.author) return undefined;
       try {
         const key = selfKey(this.core.selfSecret());
-        const inner = open(key, event.body as Sealed, `weave/self/v1:${event.author}`) as unknown as Inner;
+        const inner = this.#openedWith(event.id, `self|${b64u.encode(key)}`, () => open(key, event.body as Sealed, `weave/self/v1:${event.author}`) as unknown as Inner);
+        if (!inner) return undefined;
         decoded = { event, inner, private: true };
       } catch {
         return undefined;
@@ -1563,7 +1598,7 @@ export class Kernel {
       // The setting and the company halves are sealed with the Weave half alone; nothing else counts that way in a managed space.
       // An always-on node passes its person's direct chats on, sealed, but opens them only for an agent there that reads them.
       if (space?.kind === 'direct' && !this.node.takesDirectChats) return undefined;
-      const raw = space ? openIn(space, event) : undefined;
+      const raw = space ? this.#openIn(space, event) : undefined;
       // A space that isn't managed is opened with its own keys: once, not twice.
       const cipher = space && this.core.managed.cipher(space);
       const inner = space && ((cipher === space ? raw : openIn(cipher!, event)) ?? (raw && (raw.kind === KIND_KMS || raw.kind === KIND_MANAGED) ? raw : undefined));
@@ -1616,6 +1651,8 @@ export class Kernel {
         mark(`reading ${events.length} events`);
         // By what they are in (own space, direct chats, groups…): where opening them spends its time.
         const byScope = new Map<string, { ms: number; n: number }>();
+        this.#openedPass++;
+        const before = { ...this.openings };
         const plain = events.flatMap((event) => {
           const at = performance.now();
           const d = this.decode(event);
@@ -1626,7 +1663,9 @@ export class Kernel {
           byScope.set(where, spent);
           return d ? [d] : [];
         });
-        mark(`opening them (${[...byScope].map(([where, s]) => `${where} ${Math.round(s.ms)} ms/${s.n}`).join(', ')})`);
+        // What this pass didn't open any more (forgotten, let go, of a space left) isn't kept opened either.
+        for (const [id, kept] of this.#opened) if (kept.pass !== this.#openedPass) this.#opened.delete(id);
+        mark(`opening them, ${this.openings.fresh - before.fresh} anew and ${this.openings.kept - before.kept} as before (${[...byScope].map(([where, s]) => `${where} ${Math.round(s.ms)} ms/${s.n}`).join(', ')})`);
         const carries = this.#trustedCarries(plain);
         mark('carries');
         const decoded = this.#approvedOnly([...plain.filter((d) => d.inner.kind !== KIND_CARRY), ...carries]);

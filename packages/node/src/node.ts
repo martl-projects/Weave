@@ -1025,6 +1025,11 @@ export class WeaveNode implements Backend {
     return this.#kernel.setSpacePhoto(...args);
   }
 
+  /** For tests: how many sealed events were opened anew, and how many taken as opened before (Kernel.openings). */
+  get _openings(): { fresh: number; kept: number } {
+    return { ...this.#kernel.openings };
+  }
+
   _decodedIds(...args: Parameters<Kernel['_decodedIds']>): ReturnType<Kernel['_decodedIds']> {
     return this.#kernel._decodedIds(...args);
   }

@@ -111,4 +111,38 @@ describe('decoding as events arrive', () => {
     expect((await kofi.posts({ space: 'Weave' }).catch(() => [])).map((p) => p.title)).not.toContain('After Kofi left');
     for (const node of all) await node.close();
   });
+
+  it('opens a sealed event once: decoding everything again takes what was opened before, and nothing past its keys', async () => {
+    const martin = person('Martin');
+    const lena = person('Lena');
+    await martin.createProject({ name: 'Weave' });
+    await lena.joinSpace(await martin.invite('Weave'));
+    syncAll([martin, lena]);
+    for (let i = 0; i < 20; i++) await martin.say({ space: 'Weave', text: 'message ' + i });
+    syncAll([martin, lena]);
+    const kept = lena._decodedIds();
+    // From scratch (what a new key, a carry or a revocation makes a node do): the same events, none opened again.
+    const before = lena._openings;
+    expect(lena._decodedIds(true)).toEqual(kept);
+    const after = lena._openings;
+    expect(after.fresh - before.fresh).toBe(0);
+    expect(after.kept - before.kept).toBeGreaterThan(20);
+    expect((await lena.messages('Weave')).map((m) => m.text)).toContain('message 19');
+
+    // Something new is opened once, and then kept too.
+    await martin.say({ space: 'Weave', text: 'one more' });
+    syncAll([martin, lena]);
+    const then = lena._openings;
+    lena._decodedIds(true);
+    expect(lena._openings.fresh - then.fresh).toBe(0);
+    expect((await lena.messages('Weave')).map((m) => m.text)).toContain('one more');
+
+    // Out of the space, nothing of it is read any more, whatever was opened before.
+    await lena.leave('Weave');
+    lena._decodedIds(true);
+    await expect(lena.messages('Weave')).rejects.toThrow();
+    const gone = lena._openings;
+    lena._decodedIds(true);
+    expect(lena._openings.kept - gone.kept).toBeLessThan(after.kept - before.kept);
+  });
 });
