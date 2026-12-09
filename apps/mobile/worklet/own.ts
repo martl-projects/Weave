@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { errorToWire } from '@weave/core';
 import { filePushHost, keepReconciling, linkToken, loadConfig, openLink, PHONE_METHODS, readBrowserLink, resolveHome, saveConfig, useDeviceKey, WEAVE_WEB, WeaveNode, type BrowserHandover } from '@weave/node';
 import { webMethods } from '../../web/src/methods.ts';
-import { serviceSaid, useShipped } from './host/runtime.ts';
+import { componentBytes, serviceSaid, useShipped } from './host/runtime.ts';
 import { serveLensRequest, type LensFile } from './lens-http.ts';
 import type { Listener, Pipe } from './phone.ts';
 /** What Weave ships with for newcomers (martl's contact, through martl's front door). */
@@ -24,6 +24,7 @@ import bundle from '../../../weave.bundle.json' with { type: 'json' };
  *                    {op: 'wake'}                        the app is in front again
  *                    {op: 'push', token, sandbox?}        the app's registration at Apple (nothing: pushes are off)
  *                    {op: 'service', key, …}              what a component running on the screen said
+ *                    {id, op: 'component', key}           → a component's bytes, where the screen can't read its file
  *   worker → screen  {id, result} | {id, error, name?, values?}
  *                    {event}                              the node's live events
  *                    {restoring: {stage, done?, total?}}  how far an account from a link is
@@ -294,6 +295,9 @@ export class Own {
       case 'fileBase':
         // Where the screen's players get a large file by range: the address continues <root>?k=<key>&s=<size>&t=<type>.
         return `http://127.0.0.1:${(await this.#local()).port}/f/`;
+      case 'component':
+        // A screen that can't read the app's files (the browser preview) asks for a component's bytes.
+        return componentBytes(String(message.key));
       case 'service': {
         serviceSaid(message);
         return;

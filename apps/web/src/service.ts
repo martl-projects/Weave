@@ -15,7 +15,7 @@ import { heapMB, memoryTeller } from './memory.ts';
  * by jco's bindgen (transpile.ts, loaded only then), and given exactly what Weave's own pure services get.
  */
 
-declare const self: { onmessage: ((event: { data: { base?: string; component?: Uint8Array; net?: string[]; port: MessagePort } }) => void) | null; postMessage(message: unknown): void };
+declare const self: { onmessage: ((event: { data: { base?: string; component?: Uint8Array; from?: string; net?: string[]; port: MessagePort } }) => void) | null; postMessage(message: unknown): void };
 
 /** The part of wasi:http's outgoing-request looked at here (preview2-shim's class). */
 interface OutgoingRequest {
@@ -104,8 +104,14 @@ const TRANSPILER = '/lens-transpile.js';
 
 /** A release's pure component, from its bytes: transpiled here, its glue imported from a blob: address of this Worker's. */
 async function startRelease(bytes: Uint8Array): Promise<void> {
+  // Each step said with its time (as a log line of this Worker's): on a phone a widget stayed empty with "fold took too
+  // long" and nothing told which step it was at (martl's iPhone, 9.12.2026).
+  const began = performance.now();
+  const step = (what: string) => self.postMessage({ event: 'log', level: 'info', text: `${what} after ${Math.round(performance.now() - began)} ms` });
   const { transpileComponent } = (await import(/* @vite-ignore */ TRANSPILER)) as { transpileComponent(component: Uint8Array): Promise<Map<string, Uint8Array>> };
+  step('the transpiler is loaded');
   const files = await transpileComponent(bytes);
+  step(`the component (${Math.round(bytes.byteLength / 1024)} KB) is transpiled`);
   transpiledMB = Math.round([...files.values()].reduce((sum, file) => sum + file.byteLength, 0) / 1e6);
   const glue = URL.createObjectURL(new Blob([files.get('component.js')! as Uint8Array<ArrayBuffer>], { type: 'text/javascript' }));
   try {
@@ -121,7 +127,8 @@ async function startRelease(bytes: Uint8Array): Promise<void> {
 }
 
 /** The page starts this with where the component is, what it may reach, and the channel to the node. */
-self.onmessage = async ({ data: { base, component: release, net: hosts, port } }) => {
+self.onmessage = async ({ data: { base, component: given, from, net: hosts, port } }) => {
+  let release: Uint8Array | undefined = given;
   net = (hosts ?? []).map((host) => host.toLowerCase());
   port.onmessage = async ({ data }: MessageEvent<{ id: number; fn: string; args: unknown[] }>) => {
     try {
@@ -138,6 +145,12 @@ self.onmessage = async ({ data: { base, component: release, net: hosts, port } }
   try {
     // A verifier waits suspended, and a browser without JSPI can't: it can't check accounts yet.
     if (net.length && !('Suspending' in WebAssembly)) throw new Error("this browser can't check accounts yet (it has no JSPI)");
+    // A release's component as a file the page can read (the phone app's own files): fetched here, not sent whole.
+    if (!release && from) {
+      const res = await fetch(from);
+      if (!res.ok) throw new Error(`its component couldn't be read (${res.status})`);
+      release = new Uint8Array(await res.arrayBuffer());
+    }
     if (release) await startRelease(release);
     else await start(base!);
     port.postMessage({ type: 'ready' });

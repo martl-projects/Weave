@@ -1,4 +1,4 @@
-import { registerPlugin, type PluginListenerHandle } from '@capacitor/core';
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
 import { Browser } from '@capacitor/browser';
 import { CapacitorBarcodeScanner, CapacitorBarcodeScannerTypeHint } from '@capacitor/barcode-scanner';
 import { Device } from '@capacitor/device';
@@ -99,19 +99,36 @@ const post = (message: unknown) => Worker.post({ message: JSON.stringify(message
  * host calls. One of Weave's own services is in the app already transpiled (build.ts): it comes as where it is.
  * What it says goes back to the node over the worker's line.
  */
-type StartService = { key: string; component?: string; base?: string; net: string[] };
+type StartService = { key: string; component?: string; file?: string; base?: string; net: string[] };
 const services = new Map<string, { worker: globalThis.Worker; port: MessagePort }>();
 
-function startService({ key, component, base, net }: StartService): void {
+function startService({ key, component, file, base, net }: StartService): void {
   services.get(key)?.worker.terminate();
-  const said = (data: Record<string, unknown>) => void post({ op: 'service', key, ...data }).catch(() => {});
+  const began = Date.now();
+  const said = (data: Record<string, unknown>) => {
+    // Whether a component came up, and why not, where a phone's log is read: a widget that stays empty says nothing else.
+    if (data.type === 'failed') console.error(`weave: ${key.slice(0, 16)} didn't start after ${Date.now() - began} ms: ${String(data.error).slice(0, 300)}`);
+    else if (data.type === 'ready') console.log(`weave: ${key.slice(0, 16)} is up after ${Date.now() - began} ms`);
+    void post({ op: 'service', key, ...data }).catch(() => {});
+  };
+  console.log(`weave: starting ${key.slice(0, 16)} (${file ? 'from its file' : component === undefined ? 'shipped' : `${Math.round((component.length * 3) / 4 / 1024)} KB to transpile`})`);
   try {
     const worker = new globalThis.Worker('service.js', { type: 'module' });
     const { port1: port, port2: theirs } = new MessageChannel();
     port.onmessage = ({ data }: MessageEvent<Record<string, unknown>>) => said(data);
     worker.onerror = (event) => said({ type: 'failed', error: event.message || "its Worker didn't start" });
+    // What the Worker says of itself (its steps, its memory), where a phone's log is read.
+    worker.onmessage = ({ data }: MessageEvent<{ event?: string; text?: unknown }>) => data?.event === 'log' && console.log(`weave: ${key.slice(0, 16)}: ${String(data.text).slice(0, 300)}`);
     services.set(key, { worker, port });
-    if (component === undefined) worker.postMessage({ base: new URL(base!, document.baseURI).href, net, port: theirs }, [theirs]);
+    // A release's component is a file of the app's: its Worker reads it from the app itself. In a browser (the preview)
+    // there is no such address, and the bytes come over the line as they did.
+    if (file && Capacitor.isNativePlatform()) worker.postMessage({ from: Capacitor.convertFileSrc(file), net, port: theirs }, [theirs]);
+    else if (file)
+      void ask<string>('component', { key }).then(
+        (bytes) => worker.postMessage({ component: Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0)), net, port: theirs }, [theirs]),
+        (error: Error) => said({ type: 'failed', error: error.message }),
+      );
+    else if (component === undefined) worker.postMessage({ base: new URL(base!, document.baseURI).href, net, port: theirs }, [theirs]);
     else worker.postMessage({ component: Uint8Array.from(atob(component), (c) => c.charCodeAt(0)), net, port: theirs }, [theirs]);
   } catch (error) {
     said({ type: 'failed', error: String((error as Error)?.message ?? error) });

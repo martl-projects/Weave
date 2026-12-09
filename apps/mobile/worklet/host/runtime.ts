@@ -65,6 +65,16 @@ interface Running {
 /** What runs on the screen now, by key: one node in a worker, so one list. */
 const running = new Map<string, Running>();
 
+/** Where each release's component is, by key: for a screen that can't read the file itself (the browser preview). */
+const files = new Map<string, string>();
+
+/** A component's bytes (base64), for such a screen. */
+export function componentBytes(key: string): string {
+  const file = files.get(key);
+  if (!file) throw new Error('no such component here');
+  return Buffer.from(readFileSync(file) as Uint8Array).toString('base64');
+}
+
 /** From the screen: what a component's Worker said. */
 export function serviceSaid(message: { key?: unknown; type?: unknown; id?: unknown; value?: unknown; error?: unknown }): void {
   const entry = running.get(String(message.key));
@@ -104,7 +114,13 @@ export class Runtime extends OnAComputer {
     running.set(key, { ready, started, failed, next: 1, waiting: new Map() });
     if (!toScreen) return failed(new Error('no screen to run it on'));
     if (run.entry.startsWith(SHIPPED)) toScreen({ service: { key, base: `services/${run.entry.slice(SHIPPED.length)}`, net: run.net ?? [] } });
-    else toScreen({ service: { key, component: Buffer.from(readFileSync(run.entry) as Uint8Array).toString('base64'), net: [] } });
+    else {
+      // Where it is, not its bytes: a widget of 12 MB as one message took the app's bridge two minutes, the node had
+      // given the call up after one ("fold took too long"), and the screen stood still meanwhile (martl's iPhone,
+      // 9.12.2026). The screen reads the file itself (the app serves its own files to its page).
+      files.set(key, run.entry);
+      toScreen({ service: { key, file: run.entry, net: [] } });
+    }
   }
 
   override callWasm(key: string, fn: string, args: unknown[]): Promise<unknown> {
