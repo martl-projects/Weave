@@ -25,7 +25,9 @@ export function serveLensRequest(local: Pipe, open: Set<Pipe>, file: (release: s
   let answered = false;
   const answer = (status: string, type: string, body: Buffer, net?: string[]) => {
     answered = true;
-    const lines = [`HTTP/1.1 ${status}`, `content-type: ${type}`, `content-length: ${body.length}`, `content-security-policy: ${lensCsp(net)}`, 'x-content-type-options: nosniff', 'cache-control: no-cache', 'connection: close'];
+    // This port, as the request named it: the view's own files come from here (lensCsp says why it is named).
+    const host = /\r\nhost:[ \t]*(127\.0\.0\.1:\d{1,5})[ \t]*\r\n/i.exec(head)?.[1];
+    const lines = [`HTTP/1.1 ${status}`, `content-type: ${type}`, `content-length: ${body.length}`, `content-security-policy: ${lensCsp(net, host && `http://${host}`)}`, 'x-content-type-options: nosniff', 'cache-control: no-cache', 'connection: close'];
     local.end(Buffer.concat([Buffer.from(`${lines.join('\r\n')}\r\n\r\n`), body]));
   };
   const end = () => {

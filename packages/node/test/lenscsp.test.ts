@@ -22,4 +22,13 @@ describe('a lens view’s CSP', () => {
     expect(csp).not.toContain('evil');
     expect(csp).not.toContain('unsafe-eval');
   });
+
+  it("names the local port a phone's view is served from, beside 'self', and nothing else given as that", () => {
+    const csp = lensCsp([], 'http://127.0.0.1:51234');
+    expect(csp).toContain("script-src 'self' http://127.0.0.1:51234 'unsafe-inline'");
+    expect(csp).toContain("style-src 'self' http://127.0.0.1:51234 'unsafe-inline'");
+    expect(csp).toContain("connect-src 'none'");
+    expect(lensCsp([], 'https://evil.example')).toBe(LENS_CSP);
+    expect(lensCsp([], "http://127.0.0.1:1; script-src *")).toBe(LENS_CSP);
+  });
 });

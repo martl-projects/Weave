@@ -15,10 +15,14 @@ export function lensSources(net: readonly string[] | undefined): string {
  * the hosts its manifest names ("net") and its member allowed, it may fetch from and show images of those over HTTPS,
  * and nothing else.
  */
-export function lensCsp(net?: readonly string[]): string {
+export function lensCsp(net?: readonly string[], served?: string): string {
   const hosts = lensSources(net);
   const extra = hosts ? ` ${hosts}` : '';
-  return `sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'; worker-src blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:${extra}; font-src 'self' data:; media-src 'self' data: blob:${extra}; connect-src ${hosts || "'none'"}; form-action 'none'; base-uri 'none'`;
+  // Where the view is served from, by name beside 'self': a sandboxed page has an origin of its own, and an iPhone's
+  // WebKit takes 'self' for that one, which nothing comes from. A view's own scripts and styles were refused there,
+  // and what was left was its bare page: a heading and a few buttons (martl's iPhone, 9.12.2026).
+  const self = served && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(served) ? `'self' ${served}` : "'self'";
+  return `sandbox allow-scripts; default-src 'none'; script-src ${self} 'unsafe-inline'; worker-src blob:; style-src ${self} 'unsafe-inline'; img-src ${self} data: blob:${extra}; font-src ${self} data:; media-src ${self} data: blob:${extra}; connect-src ${hosts || "'none'"}; form-action 'none'; base-uri 'none'`;
 }
 
 /** A view without a network, as every view was before "net". */
