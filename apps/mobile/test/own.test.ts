@@ -234,6 +234,15 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
       }
       expect(texts).toContain('nach dem Link');
       expect((await phone.ask<{ peers: number }>('call', { method: 'status', args: [] })).peers).toBeGreaterThan(0);
+      // A picture the computer has (as large as a photo): the phone gets it from there, through the relay.
+      const photo = Buffer.from(Array.from({ length: 900_000 }, (_, i) => (i * 7 + (i >> 9)) & 255));
+      const file = await pc.putFile({ data: photo.toString('base64'), name: 'photo.jpg', type: 'image/jpeg' });
+      await pc.say({ space: 'Garten', text: 'ein Foto', file });
+      const began = Date.now();
+      const got = await phone.ask<{ data: string; type: string }>('call', { method: 'blob', args: [file.ref] });
+      console.log('the photo came through the relay in ' + (Date.now() - began) + ' ms');
+      expect(got.type).toBe('image/jpeg');
+      expect(Buffer.from(got.data, 'base64').equals(photo)).toBe(true);
     } finally {
       await phone.stop();
       await pc.close().catch(() => {});

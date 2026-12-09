@@ -2,6 +2,7 @@
 import './host/globals.ts';
 import tcp from 'bare-tcp';
 import { useScreen } from './host/runtime.ts';
+import { useSodium } from './host/fastopen.ts';
 import { Own } from './own.ts';
 import type { Pipe } from './phone.ts';
 
@@ -13,6 +14,9 @@ import type { Pipe } from './phone.ts';
 
 declare const BareKit: { IPC: { on(event: 'data', listener: (chunk: Buffer) => void): void; write(data: string): void } };
 declare const Bare: { on(event: 'uncaughtException' | 'unhandledRejection', listener: (error: unknown) => void): void };
+
+// Sealed events are opened by the phone's libsodium (host/fastopen.ts).
+useSodium();
 
 const ipc = BareKit.IPC;
 const send = (message: unknown) => ipc.write(`${JSON.stringify(message)}\n`);

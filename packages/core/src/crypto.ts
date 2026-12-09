@@ -71,6 +71,16 @@ const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
   return true;
 };
 
+/**
+ * The same opening, done by the machine's own cipher where there is one that is faster than this JavaScript (a phone's
+ * libsodium: apps/mobile fastopen.ts): the nonce and the sealed bytes as they are kept (base64url), the plain text
+ * back. It throws where `open` throws. Nothing: opened here.
+ */
+let nativeOpen: ((key: Uint8Array, nonce: string, ct: string, context: string) => string) | undefined;
+export function useNativeOpen(opener?: typeof nativeOpen): void {
+  nativeOpen = opener;
+}
+
 /** Decrypt what `seal` produced; throws if the key or context is wrong or the data was altered. */
 export function open(key: Uint8Array, sealed: Sealed, context: string): Json {
   const ahead = preopened?.get(sealed.ct);
@@ -78,6 +88,7 @@ export function open(key: Uint8Array, sealed: Sealed, context: string): Json {
     preopenedTaken++;
     return JSON.parse(ahead.plain) as Json;
   }
+  if (nativeOpen) return JSON.parse(nativeOpen(key, sealed.nonce, sealed.ct, context)) as Json;
   const plain = xchacha20poly1305(key, b64u.decode(sealed.nonce), utf8(context)).decrypt(b64u.decode(sealed.ct));
   return JSON.parse(new TextDecoder().decode(plain)) as Json;
 }
