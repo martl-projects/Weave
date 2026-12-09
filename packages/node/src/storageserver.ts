@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import type HyperDHT from 'hyperdht';
 import { LINK_MS } from './browserlink.ts';
+import { patient } from './patient.ts';
 import type { StorageNode } from './storagenode.ts';
 import { playManifest, playTags, previewTags } from '@weave/core';
 import { PLAN_CODE } from './storageplans.ts';
@@ -109,7 +110,8 @@ const loadRelay = () =>
     const RelayStream = wsStream.default;
     return {
       handleUpgrade: (req, socket, head, done) => server.handleUpgrade(req, socket, head, done as never),
-      relayOver: (dht, socket) => void relay(dht, new RelayStream(false, socket)),
+      // As patient with a silent line as the other end is (relayed.ts): a phone is busy for longer than three pings.
+      relayOver: (dht, socket) => void Promise.resolve(relay(dht, new RelayStream(false, socket))).then((proxy) => patient((proxy as unknown as { _protocol: unknown })._protocol), () => {}),
     };
   }));
 

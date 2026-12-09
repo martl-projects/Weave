@@ -1,6 +1,7 @@
 import RelayedDHT from '@hyperswarm/dht-relay';
 import RelayStream from '@hyperswarm/dht-relay/ws';
 import type HyperDHT from 'hyperdht';
+import { patient } from './patient.ts';
 
 /*
  * The DHT through a storage node's relay (storageserver.ts, /dht without a ticket): for a node that reaches the DHT
@@ -24,6 +25,7 @@ export async function relayedDht(storage: string, closed: () => void): Promise<H
   const socket = new WebSocket(relayAddress(storage));
   const stream = new RelayStream(true, socket as never);
   const dht = new RelayedDHT(stream, { custodial: false });
+  patient((dht as unknown as { _protocol: unknown })._protocol);
   let told = false;
   const end = () => {
     if (told) return;
