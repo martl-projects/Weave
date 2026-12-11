@@ -253,4 +253,51 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
       for (const folder of [home, store, pcDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }, 180_000);
+
+  it('syncs with a computer it reaches directly, both ways', async () => {
+    const testnet = await createTestnet(3);
+    const home = mkdtempSync(join(tmpdir(), 'weave-own-direct-'));
+    const store = mkdtempSync(join(tmpdir(), 'weave-own-direct-storage-'));
+    const pcDir = mkdtempSync(join(tmpdir(), 'weave-own-direct-pc-'));
+    // The storage node only takes the link's handover.
+    const network = (): StorageNetwork => ({ join: async () => {}, leave: async () => {}, announce: () => {}, destroy: async () => {} });
+    const storage = await StorageNode.open({ dir: store, network });
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const served = storageServer(storage, { origins: [url] });
+    await new Promise<void>((resolve) => served.listen(Number(new URL(url).port), '127.0.0.1', resolve));
+    const pc = WeaveNode.init('martl', pcDir);
+    pc.config = { ...pc.config, bootstrap: testnet.bootstrap };
+    const phone = await worker(home, { bootstrap: testnet.bootstrap });
+    try {
+      await pc.createGroup('Familie');
+      await pc.say({ space: 'Familie', text: 'im Paket' });
+      await pc.goOnline();
+      const linked = await pc.linkBrowser({ url, name: 'iphone' });
+      await phone.ask('restore', { words: linked.link });
+      await phone.ask('call', { method: 'say', args: [{ space: 'Familie', text: 'vom Telefon' }] });
+      let texts: string[] = [];
+      for (let i = 0; i < 300 && !texts.includes('vom Telefon'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        texts = (await pc.messages('Familie')).map((m) => m.text);
+      }
+      expect(texts).toContain('vom Telefon');
+      await pc.say({ space: 'Familie', text: 'vom Computer' });
+      for (let i = 0; i < 300 && !texts.includes('vom Computer'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        texts = (await phone.ask<Array<{ text: string }>>('call', { method: 'messages', args: ['Familie'] })).map((m) => m.text);
+      }
+      expect(texts).toContain('vom Computer');
+    } finally {
+      await phone.stop();
+      await pc.close().catch(() => {});
+      served.closeAllConnections();
+      served.close();
+      await storage.close();
+      await testnet.destroy();
+      for (const folder of [home, store, pcDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 180_000);
 });
