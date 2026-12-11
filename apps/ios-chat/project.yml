@@ -1,0 +1,64 @@
+# Weave Chat for iOS: a native chat app on the WeaveNode package (packages/ios-node). The Xcode project is made from
+# this file on a Mac and is not in the repository:
+#
+#   node packages/ios-node/build.ts        the node, Bare and its addons into the package
+#   cd apps/ios-chat && xcodegen           WeaveChat.xcodeproj
+#
+# Without a phone: WEAVE_IOS_SIM=1 npx vitest run apps/ios-chat/test (a simulator, a computer's node beside it).
+name: WeaveChat
+options:
+  bundleIdPrefix: app.weave
+  deploymentTarget:
+    iOS: '15.0'
+packages:
+  WeaveNode:
+    path: ../../packages/ios-node
+targets:
+  WeaveChat:
+    type: application
+    platform: iOS
+    sources: [Sources]
+    dependencies:
+      - package: WeaveNode
+    # A widget's or a lens's view is served by the node on this phone (http://127.0.0.1): local addresses are let in.
+    info:
+      path: Info.plist
+      properties:
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.weave.chat
+        PRODUCT_NAME: WeaveChat
+        MARKETING_VERSION: '0.1'
+        CURRENT_PROJECT_VERSION: '1'
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1,2'
+        CODE_SIGN_STYLE: Automatic
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Weave Chat
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
+        INFOPLIST_KEY_NSCameraUsageDescription: Weave Chat uses the camera to scan the code your computer shows.
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: When your phone and computer are on the same network, Weave connects to your computer directly. It doesn't look for other devices.
+  # Drives the app in a simulator, as a person would: test/simulator.test.ts starts it, with a computer's node beside.
+  WeaveChatUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: WeaveChat
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.weave.chat.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: '5.0'
+        TEST_TARGET_NAME: WeaveChat
+schemes:
+  WeaveChat:
+    build:
+      targets:
+        WeaveChat: all
+        WeaveChatUITests: [test]
+    test:
+      targets: [WeaveChatUITests]

@@ -1,0 +1,122 @@
+import XCTest
+
+/// The app in a simulator, used as a person uses it: the account comes with a computer's link, the group is there
+/// with what was said in it, a message goes out and the computer's answer comes in. Then the mini app in the chat:
+/// approved, its view shows what the computer voted, and a vote from here is counted. The computer, its link and the
+/// network are test/simulator.test.ts's, which starts this and says them in the environment.
+final class ChatUITests: XCTestCase {
+    private let said = ProcessInfo.processInfo.environment
+
+    override func setUp() {
+        continueAfterFailure = false
+    }
+
+    func testAnAccountComesAndAChatGoesBothWays() throws {
+        let link = try XCTUnwrap(said["WEAVE_LINK"], "started without a link: run test/simulator.test.ts")
+        let app = XCUIApplication()
+        // A network of the check's own, or the public one.
+        if let bootstrap = said["WEAVE_BOOTSTRAP"], !bootstrap.isEmpty { app.launchEnvironment["WEAVE_BOOTSTRAP"] = bootstrap }
+        app.launch()
+
+        // The start: no account yet. The link is typed where a person would paste it.
+        let box = app.textViews.firstMatch
+        XCTAssertTrue(app.buttons["Scan the code"].waitForExistence(timeout: 60), "the start screen didn't come")
+        shot("1-start")
+        app.buttons["Paste a link or recovery words"].tap()
+        box.tap()
+        box.typeText(link)
+        app.buttons["Bring my account here"].tap()
+
+        // The groups, with the account's.
+        let group = app.staticTexts["Familie"]
+        XCTAssertTrue(group.waitForExistence(timeout: 120), "the group didn't come: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        shot("2-chats")
+        group.tap()
+
+        // What the computer said before the link.
+        XCTAssertTrue(line("Hallo vom Computer").waitForExistence(timeout: 30), "the group's messages didn't come")
+        shot("3-chat")
+
+        // Out, and the computer's answer in, by itself.
+        let field = app.textViews["message"]
+        field.tap()
+        field.typeText("Hallo vom Telefon")
+        app.buttons["send"].tap()
+        XCTAssertTrue(line("Hallo vom Telefon").waitForExistence(timeout: 30), "what was written isn't in the chat")
+        shot("4-sent")
+        XCTAssertTrue(line("Antwort vom Computer").waitForExistence(timeout: 240), "the computer's answer didn't come")
+        XCTAssertTrue(line("Ein Foto").waitForExistence(timeout: 60), "the computer's picture message didn't come")
+        XCTAssertTrue(line("Unser eigener").waitForExistence(timeout: 60), "the computer's line with the group's sticker didn't come")
+        sleep(4)
+        shot("5-answer")
+        // The person's own stickers: one chosen goes into the line as its code, and out.
+        app.buttons["Stickers"].tap()
+        let hello = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Hello")).firstMatch
+        XCTAssertTrue(hello.waitForExistence(timeout: 60), "the stickers to choose from didn't come")
+        sleep(6)
+        shot("5b-stickers")
+        // A sticker of the group's own from a photo, as far as the simulator's photo picker lets a check drive it:
+        // each step only if the one before came, so a picker that looks different ends this part, not the check.
+        let add = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Add sticker")).firstMatch
+        if add.exists {
+            add.tap()
+            // The photos are another program's: tapped where the first one is, and closed there if no question follows.
+            sleep(4)
+            shot("5b2-photos")
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.43)).tap()
+            let name = app.alerts.textFields.firstMatch
+            if name.waitForExistence(timeout: 20) {
+                name.typeText("blume")
+                app.alerts.buttons["Add"].tap()
+                sleep(6)
+                shot("5b3-added")
+            } else {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.125)).tap()
+                sleep(2)
+            }
+        }
+        XCTAssertTrue(hello.waitForExistence(timeout: 20), "the stickers to choose from are gone")
+        hello.tap()
+        app.buttons["send"].tap()
+        sleep(4)
+        shot("5c-sticker-sent")
+        // Back up to the mini app, which the new lines pushed out of sight.
+        app.tables.firstMatch.swipeDown()
+        app.tables.firstMatch.swipeDown()
+
+        // The mini app the computer sent: nothing of it runs before it is approved.
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Pizza oder Pasta'")).firstMatch.tap()
+        let approve = app.buttons["Approve and open"]
+        XCTAssertTrue(approve.waitForExistence(timeout: 30), "the mini app didn't ask to be approved")
+        shot("6-approve")
+        // Its view needs its component run, which an Intel Mac's simulator can't (test/simulator.test.ts says why).
+        guard said["WEAVE_VIEWS"] == "1" else {
+            // Back at the list: by now its signs are drawn (the group's photo of its members).
+            app.navigationBars.buttons.firstMatch.tap()
+            app.navigationBars.buttons.firstMatch.tap()
+            XCTAssertTrue(app.staticTexts["Familie"].waitForExistence(timeout: 20), "the list didn't come back")
+            sleep(3)
+            shot("7-chats-again")
+            return
+        }
+        approve.tap()
+        // Its view, with what its component folded: the computer's vote.
+        let web = app.webViews.firstMatch
+        XCTAssertTrue(web.staticTexts["Votes: pasta"].waitForExistence(timeout: 180), "the mini app's view didn't show its state: " + web.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        shot("7-miniapp")
+        web.buttons["Pizza"].tap()
+        XCTAssertTrue(web.staticTexts["Votes: pasta, pizza"].waitForExistence(timeout: 60), "the vote from the view wasn't counted")
+        shot("8-voted")
+    }
+
+    /// A line of the chat that says this (after its time and its sender).
+    private func line(_ text: String) -> XCUIElement {
+        XCUIApplication().staticTexts.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+    }
+
+    /// A picture of the screen, where the check's starter asked for them.
+    private func shot(_ name: String) {
+        guard let folder = said["WEAVE_SHOTS"] else { return }
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: folder).appendingPathComponent(name + ".png"))
+    }
+}

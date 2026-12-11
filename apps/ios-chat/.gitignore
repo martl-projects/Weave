@@ -1,0 +1,5 @@
+# Made from project.yml by xcodegen, and what Xcode builds.
+WeaveChat.xcodeproj/
+build/
+build-sim/
+Info.plist

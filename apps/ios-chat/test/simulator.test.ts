@@ -1,0 +1,166 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import createTestnet from 'hyperdht/testnet.js';
+import { StorageNode, storageServer, WeaveNode, type StorageNetwork } from '@weave/node';
+import { buildComponent } from '../../../packages/node/test/helpers/components.ts';
+import { folderWith, releaseFolder } from '../../../packages/node/test/helpers/release.ts';
+
+/*
+ * Weave Chat in an iOS simulator, without a phone: a computer's node and a storage node here, on a DHT of their own;
+ * the app is driven as a person drives it (UITests/ChatUITests.swift): the account comes with the computer's link,
+ * the group and its messages are there, a message goes out and the computer's answer comes in. Then a mini app the
+ * computer sent into the chat (a tally, its component built here): approved, shown with what its fold made, and a
+ * vote from its view arrives at the computer.
+ *
+ * Not on an Intel Mac, where the check ends at the mini app's question to approve it: the simulator's WebKit there
+ * crashes when a component is transpiled (in JavaScriptCore's WebAssembly, its page's process ends with SIGSEGV;
+ * 9.12.2026, Xcode 26.3, and no JSC option helped). An iPhone and an Apple-silicon Mac's simulator run arm64.
+ *
+ * On a Mac with Xcode and xcodegen, after `node packages/ios-node/build.ts`:
+ *
+ *   WEAVE_IOS_SIM=1 npx vitest run apps/ios-chat/test
+ *
+ * WEAVE_IOS_SHOTS=<folder> keeps pictures of the screens there.
+ *
+ * WEAVE_IOS_NET=real puts the computer and the app on the public DHT instead of one of their own, with an account
+ * made for the check. That is the way on a Mac whose firewall doesn't let node in: peers on one machine reach each
+ * other at its address in the local network, a firewall that drops that leaves them without each other, and on the
+ * public network the app then goes through Weave Web's relay, as a phone on a mobile network does.
+ */
+
+const app = join(import.meta.dirname, '..');
+const wanted = process.platform === 'darwin' && !!process.env.WEAVE_IOS_SIM;
+const real = process.env.WEAVE_IOS_NET === 'real';
+const views = process.arch !== 'x64';
+
+/** The tally's view: what its fold made, and a button that votes. */
+const TALLY_SITE = `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1">
+<main style="font: 20px system-ui; padding: 24px">
+  <h1 id="title">…</h1>
+  <p id="votes">…</p>
+  <button id="vote" style="font: inherit; padding: 12px 20px">Pizza</button>
+</main>
+<script>
+  let next = 0;
+  addEventListener('message', (event) => {
+    const m = event.data;
+    if (m.weave !== 'view') return;
+    document.getElementById('title').textContent = m.widget.title;
+    document.getElementById('votes').textContent = 'Votes: ' + (m.state.votes.map((v) => v.choice).join(', ') || 'none');
+  });
+  document.getElementById('vote').onclick = () => parent.postMessage({ weave: 'act', id: ++next, name: 'vote', input: { choice: 'pizza' } }, '*');
+  parent.postMessage({ weave: 'loaded' }, '*');
+</script>`;
+/** A picture to attach: one red pixel. */
+const PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
+const TALLY = { app: 'tally', name: 'Tally', widget: { component: 'tally.wasm', site: 'site', writes: ['tally.vote'], size: { height: 200 } } };
+
+/** A simulator that runs, or the first iPhone there is, started. */
+function simulator(): string {
+  type Device = { udid: string; name: string; state: string; isAvailable: boolean };
+  const listed = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'available', '-j'], { encoding: 'utf8' })) as { devices: Record<string, Device[]> };
+  const phones = Object.values(listed.devices).flat().filter((d) => d.name.startsWith('iPhone'));
+  const running = phones.find((d) => d.state === 'Booted');
+  if (running) return running.udid;
+  if (!phones[0]) throw new Error('no iPhone simulator on this Mac');
+  execFileSync('xcrun', ['simctl', 'boot', phones[0].udid]);
+  return phones[0].udid;
+}
+
+describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
+  it('takes an account from a computer and chats with it both ways', async () => {
+    const testnet = real ? undefined : await createTestnet(3);
+    const store = mkdtempSync(join(tmpdir(), 'weave-chat-storage-'));
+    const pcDir = mkdtempSync(join(tmpdir(), 'weave-chat-pc-'));
+    const shots = process.env.WEAVE_IOS_SHOTS ?? mkdtempSync(join(tmpdir(), 'weave-chat-shots-'));
+    mkdirSync(shots, { recursive: true });
+    // The storage node only takes the link's handover here.
+    const network = (): StorageNetwork => ({ join: async () => {}, leave: async () => {}, announce: () => {}, destroy: async () => {} });
+    const storage = await StorageNode.open({ dir: store, network });
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const served = storageServer(storage, { origins: [url] });
+    await new Promise<void>((resolve) => served.listen(Number(new URL(url).port), '127.0.0.1', resolve));
+    const pc = WeaveNode.init('Lena', pcDir);
+    if (testnet) pc.config = { ...pc.config, bootstrap: testnet.bootstrap };
+    let answering: ReturnType<typeof setInterval> | undefined;
+    try {
+      await pc.createGroup('Familie');
+      await pc.say({ space: 'Familie', text: 'Hallo vom Computer' });
+      // A mini app of a project of the computer's, sent into the group, with one vote from there.
+      const component = readFileSync(await buildComponent(join(import.meta.dirname, '..', '..', '..', 'packages', 'node', 'test', 'helpers', 'wasm-widget-tally.js'), 'board'));
+      await pc.createProject({ name: 'Spiele' });
+      await releaseFolder(pc, { project: 'Spiele', tag: '1.0', folder: folderWith({ 'weave.app.json': JSON.stringify(TALLY), 'tally.wasm': component, 'site/index.html': TALLY_SITE }) });
+      const tally = await pc.sendWidget({ space: 'Familie', project: 'Spiele', title: 'Pizza oder Pasta' });
+      await pc.widgetAction({ message: tally.id, action: 'vote', input: { choice: 'pasta' } });
+      await pc.goOnline();
+      const linked = await pc.linkBrowser({ url, name: 'iphone' });
+      // The computer answers what the phone writes.
+      let answered = false;
+      answering = setInterval(() => {
+        if (answered) return;
+        void Promise.resolve(pc.messages('Familie')).then((messages) => {
+          if (answered || !messages.some((m: { text: string }) => m.text === 'Hallo vom Telefon')) return;
+          answered = true;
+          // And a picture with it.
+          void pc.say({ space: 'Familie', text: 'Antwort vom Computer' }).then(async () => {
+            const file = await pc.putFile({ data: PICTURE, name: 'rot.png', type: 'image/png' });
+            await pc.say({ space: 'Familie', text: 'Ein Foto', file });
+            // Stickers: one in a line, and one alone.
+            await pc.say({ space: 'Familie', text: 'Guten Morgen :coffee: zusammen' });
+            await pc.say({ space: 'Familie', text: ':celebrate:' });
+            // And one of the group's own.
+            await pc.addSticker({ space: 'Familie', name: 'rot', image: await pc.putBlob({ data: PICTURE, type: 'image/png' }) });
+            await pc.say({ space: 'Familie', text: 'Unser eigener :rot: Sticker' });
+          });
+        });
+      }, 300);
+
+      const device = simulator();
+      execFileSync('xcodegen', [], { cwd: app, stdio: 'ignore' });
+      // WEAVE_IOS_LOOK=dark | light: how the simulator shows itself, for the pictures.
+      if (process.env.WEAVE_IOS_LOOK) execFileSync('xcrun', ['simctl', 'ui', device, 'appearance', process.env.WEAVE_IOS_LOOK === 'dark' ? 'dark' : 'light']);
+      // A fresh app: no account from a run before.
+      try {
+        execFileSync('xcrun', ['simctl', 'uninstall', device, 'app.weave.chat'], { stdio: 'ignore' });
+      } catch {
+        // It wasn't there.
+      }
+      const bootstrap = (testnet?.bootstrap ?? []).map((b: { host: string; port: number }) => `${b.host}:${b.port}`).join(',');
+      // xcodebuild hands what starts with TEST_RUNNER_ to the test, without that.
+      const env = { ...process.env, TEST_RUNNER_WEAVE_LINK: linked.link, TEST_RUNNER_WEAVE_BOOTSTRAP: bootstrap, TEST_RUNNER_WEAVE_SHOTS: shots, TEST_RUNNER_WEAVE_VIEWS: views ? '1' : '0' };
+      const build = spawn('xcodebuild', ['test', '-project', 'WeaveChat.xcodeproj', '-scheme', 'WeaveChat', '-destination', `platform=iOS Simulator,id=${device}`, '-derivedDataPath', join(app, 'build-sim'), 'CODE_SIGNING_ALLOWED=NO'], { cwd: app, env });
+      let out = '';
+      build.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+      build.stderr.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+      const code = await new Promise<number | null>((resolve) => build.on('close', resolve));
+      // What failed, and how: the lines that say so, not the whole build.
+      const told = out.split('\n').filter((line) => /error:|failed|XCTAssert|passed|\*\* TEST/i.test(line)).slice(-40).join('\n');
+      console.log(`pictures of the screens: ${shots}\n${told}`);
+      expect(code, told).toBe(0);
+      const texts = (await pc.messages('Familie')).map((m: { text: string }) => m.text);
+      expect(texts).toEqual(expect.arrayContaining(['Hallo vom Computer', 'Hallo vom Telefon', 'Antwort vom Computer']));
+      // The vote from the app's view is with the computer.
+      let votes: string[] = [];
+      for (let i = 0; views && i < 100 && !votes.includes('pizza'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        votes = ((await pc.widgetView({ message: tally.id })).state as { votes: Array<{ choice: string }> }).votes.map((v) => v.choice);
+      }
+      if (views) expect(votes).toEqual(expect.arrayContaining(['pasta', 'pizza']));
+    } finally {
+      clearInterval(answering);
+      await pc.close().catch(() => {});
+      served.closeAllConnections();
+      served.close();
+      await storage.close();
+      await testnet?.destroy();
+      for (const folder of [store, pcDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 1_500_000);
+});
