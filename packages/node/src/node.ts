@@ -1056,6 +1056,18 @@ export class WeaveNode implements Backend {
     return this.#kernel.setSpacePhoto(...args);
   }
 
+  async stickers(space: string): Promise<ReturnType<Kernel['stickers']>> {
+    return this.#kernel.stickers(space);
+  }
+
+  addSticker(...args: Parameters<Kernel['addSticker']>): ReturnType<Kernel['addSticker']> {
+    return this.#kernel.addSticker(...args);
+  }
+
+  removeSticker(...args: Parameters<Kernel['removeSticker']>): ReturnType<Kernel['removeSticker']> {
+    return this.#kernel.removeSticker(...args);
+  }
+
   /** For tests: how many sealed events were opened anew, and how many taken as opened before (Kernel.openings). */
   get _openings(): { fresh: number; kept: number } {
     return { ...this.#kernel.openings };

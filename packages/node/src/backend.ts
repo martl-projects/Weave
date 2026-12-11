@@ -956,6 +956,16 @@ export interface WidgetViewInfo {
   problem?: string;
 }
 
+/** A sticker of a space's own: the picture a message shows where it says :name:. */
+export interface StickerInfo {
+  name: string;
+  /** Its picture (wblob: reference, read with blob). */
+  image: string;
+  /** Who added it. */
+  by: { did: Did; name?: string };
+  time: string;
+}
+
 /** A widget release of a project you're in: what you can send into a chat. */
 export interface WidgetReleaseInfo {
   project: { id: string; name: string };
@@ -2761,6 +2771,12 @@ export interface Backend {
   setImprint(input: { text: string }): Promise<ImprintInfo | null>;
   /** A space's photo (a picture of its own, or '' for everyone's avatars), its banner's text ('' for its name) and the background behind it. */
   setSpacePhoto(input: { space: string; photo?: string; banner?: string; background?: string; members?: boolean; order?: string[]; poses?: Record<string, string>; list?: boolean; as?: string }): Promise<SpaceInfo>;
+  /** A space's own stickers: a message that says :name: shows the picture. */
+  stickers(space: string): Promise<StickerInfo[]>;
+  /** Add a sticker to a space: an uploaded image (putBlob) and its name, 2 to 21 small letters, digits or dashes. */
+  addSticker(input: { space: string; name: string; image: string }): Promise<StickerInfo[]>;
+  /** Take a sticker back: your own, or any as one of those who run the space. */
+  removeSticker(input: { space: string; name: string }): Promise<StickerInfo[]>;
   /** The avatars of these people (did) and agents ("did·agent"): those who have one. */
   avatars(people: string[]): Promise<Record<string, Record<string, number>>>;
   /** A session's avatar, so you know it again; null for the one its name makes. */
@@ -3018,7 +3034,7 @@ export const RPC_METHODS: readonly RpcMethod[] = [
   'createCommunity', 'community', 'setCommunity', 'setModerator',
   'agentBoards', 'closeBoardToAgents', 'posts', 'post', 'submit', 'confirmCoauthor', 'coauthorRequests', 'editPost', 'deletePost', 'upvote', 'save', 'share', 'boards', 'setBoard', 'curate', 'setBoardLens', 'shareLens', 'boardView', 'boardAction', 'lensFile', 'lensKinds', 'lensSite', 'lensNet', 'allowLensNet', 'allowLensLocation', 'widgetReleases', 'sendWidget', 'widgetView', 'widgetAction', 'approveWidget',
   'project', 'setProjectPage', 'putBlob', 'putFile', 'blob', 'fileBegin', 'fileAppend', 'fileEnd', 'fileRange', 'fileSent', 'setMaintainer', 'inviteGroup', 'uninviteGroup', 'setRule', 'admissions', 'admit', 'decline',
-  'setEdge', 'social', 'profile', 'setProfile', 'imprint', 'setImprint', 'avatars', 'setSpacePhoto', 'setSessionAvatar', 'directory', 'find', 'contactLink', 'addContact',
+  'setEdge', 'social', 'profile', 'setProfile', 'imprint', 'setImprint', 'avatars', 'setSpacePhoto', 'stickers', 'addSticker', 'removeSticker', 'setSessionAvatar', 'directory', 'find', 'contactLink', 'addContact',
   'identityInfo', 'keys', 'revokeKey', 'rotateRoot', 'harnesses', 'connectHarness', 'dismissHarnesses', 'requestPermission', 'requestHand', 'permissionRequests', 'answerPermission', 'openInApp',
   'showPosts', 'mentions', 'followClaudeCode', 'claudeCode', 'sessions', 'activeSessions', 'session', 'focusedSession', 'workOn', 'doneWith', 'restack', 'workTarget', 'expectSession', 'rememberFolder', 'folders', 'setSessionRole', 'workers', 'hideSession', 'unhideSessions', 'assign', 'nameSession',
   'desk', 'deskFolder', 'setupDesk', 'routines', 'setRoutine', 'removeRoutine', 'runRoutine',

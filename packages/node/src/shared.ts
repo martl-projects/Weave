@@ -33,7 +33,7 @@ export const BROWSER_PREFIX = 'browser:';
 export const NODE_PREFIX = 'node:';
 
 /** Content kinds that are a space's latest state, restated for newcomers along with its control events (see #carry). */
-export const CARRIED_STATE = new Set(['weave.project.page', 'weave.space.photo', 'weave.app', 'weave.catalog.entry', 'weave.channel', 'weave.curate', 'weave.theme']);
+export const CARRIED_STATE = new Set(['weave.project.page', 'weave.space.photo', 'weave.sticker', 'weave.app', 'weave.catalog.entry', 'weave.channel', 'weave.curate', 'weave.theme']);
 
 export const KIND_PROFILE = 'weave.profile';
 
@@ -50,6 +50,15 @@ export const KIND_PAGE = 'weave.project.page';
  * banner). The latest one counts.
  */
 export const KIND_SPACE_PHOTO = 'weave.space.photo';
+/**
+ * A sticker of a space's own (docs: a live chat's emotes): {name, image}. A message that says :name: shows the image.
+ * An empty image takes the sticker back. Whoever added it, or those who run the space, may change or remove it.
+ */
+export const KIND_STICKER = 'weave.sticker';
+/** A sticker's name, as it is written between colons. */
+export const STICKER_NAME = /^[a-z][a-z0-9-]{1,20}$/;
+/** How many stickers a space has at most. */
+export const STICKER_LIMIT = 100;
 
 /** A public copy of a project's page, published by a maintainer when the project is public. */
 export const KIND_PUBLIC_PROJECT = 'weave.project.public';

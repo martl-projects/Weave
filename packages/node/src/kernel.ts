@@ -1,6 +1,6 @@
 import { type Access, type Board, type BoardRight, type BoardRule, type Did, EDGE_KINDS, type EdgeEvent, type Entry, type EventFields, type Inner, type Invite, type Issue, type Json, KEY_KINDS, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_BOARD_KEY, KIND_BOARD_SEALED, KIND_CARRY, KIND_GIFT, KIND_HISTORY, KIND_INVITE, KIND_JOIN, KIND_KMS, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_MAINTAINER, KIND_MANAGED, KIND_MEMBERSHIP_PENDING, KIND_MSG, KIND_REKEY, KIND_WIDGET, KIND_REMOVE, KIND_REPLY, KIND_ROSTER, KIND_SAVE, KIND_SEALED, KIND_SETTLE, KIND_SHRED, KIND_SPACE_CREATE, KIND_VISITORS, type Member, type Message, type Post, type Proposal, type Reaction, type Reply, SERVICE_PREFIX, type SaveMode, type Score, type Sealed, type SessionStamp, type SpaceKeys, type SpaceKind, type SpaceState, type Thread, type VisitorRule, WeaveError, type WeaveRecord, type WireItemV2, accessOf, b64u, boardKeyFor, boardName, boardOfEvents, boardOfInner, boardRulesOf, boardsOf, boxTo, canonicalIdV2, canonicalJson, canonicalKind, classOf, coauthorsOf, currentEpoch, epochsToShare, friendsOf, gift, innerHash, inviteRightsOf, isDid, isWellFormedV2, isWireItemV2, issuesOf, keyHolders, lifetimeOf, managersOf, mayDo, mayDoAt, mayUse, newBoardKey, open, openBoard, openBoardKey, openGift, openIn, openRekey, overBudget, parseBlobRef, parseScope, permits, postUrl, postsOf, proposalsOf, readersOf, recordOfV2, rekey, savesOf, scoresOf, seal, sealFor, sealForBoard, selfKey, shortPrefixes, socialGraph, spaceScope, spaceState, tooLong, verifyEventV2, visibleIn, visitorCounts, holdMessage, publicKeyFromDid, sign, verify, KIND_LENS_GUEST, openGuestNote, guestsOf, type GuestNote, boxHybrid, isHybridBox, kemKeyOf, weakBoardKeys } from '@weave/core';
 import type { HeldSpace, PeerIdentity, SpaceAccess, SwarmNode } from '@weave/net';
-import { type Actor, type Admission, type ChatInfo, type BoardInfo, type FeedItem, type HomeSource, type IssueInfo, type MessageInfo, PROJECT_STATUSES, type PostInfo, type ProjectPage, type ProjectStatus, type ProposalInfo, type ReactionInfo, type ReplyInfo, type SpaceInfo, type SpaceRef, type ThreadInfo } from './backend.ts';
+import { type StickerInfo, type Actor, type Admission, type ChatInfo, type BoardInfo, type FeedItem, type HomeSource, type IssueInfo, type MessageInfo, PROJECT_STATUSES, type PostInfo, type ProjectPage, type ProjectStatus, type ProposalInfo, type ReactionInfo, type ReplyInfo, type SpaceInfo, type SpaceRef, type ThreadInfo } from './backend.ts';
 import type { People } from './people.ts';
 import { BROWSER_PREFIX, CARRIED_STATE, NODE_PREFIX, RECENT_HOLD_MS, SELF_SCOPE } from './shared.ts';
 import type { StoredSpace } from './spacestore.ts';
@@ -13,7 +13,7 @@ import type { ManagedKeys } from './managed.ts';
 import type { Forgetting } from './retention.ts';
 import type { Services } from './services.ts';
 import type { Decoded, WeaveNode } from './node.ts';
-import { replicaOrder, photoOrderOf, photoPosesOf, DEFAULT_PAGE, carriedItem, meetTopic, summary, KIND_PAGE, KIND_SPACE_PHOTO } from './shared.ts';
+import { replicaOrder, photoOrderOf, photoPosesOf, DEFAULT_PAGE, carriedItem, meetTopic, summary, KIND_PAGE, KIND_SPACE_PHOTO, KIND_STICKER, STICKER_NAME, STICKER_LIMIT } from './shared.ts';
 import { type Box, newSpace, directSpace, handDirectKey, kindNames, openBox, provingEpochs, takeDirectKeys, takesChatKeys } from '@weave/core';
 
 /** A rekey under every name it is written with (Replica.select asks for the names). */
@@ -1322,6 +1322,52 @@ export class Kernel {
     const list = input.list ?? before.photoInList ?? space.kind !== 'project';
     await this.node.publish({ kind: KIND_SPACE_PHOTO, body: { photo: photo ?? '', banner: banner ?? '', background: background ?? '', members, order, poses, list }, space: space.id, as: input.as });
     return this.spaceInfo(space);
+  }
+
+  /**
+   * A space's own stickers, by name: what its members added and nobody took back. Someone else's sticker isn't
+   * overwritten or removed by another member, only by whoever added it or those who run the space.
+   */
+  stickers(ref: string): StickerInfo[] {
+    const space = this.space(ref);
+    const managers = this.managers(this.state(space));
+    const found = new Map<string, StickerInfo>();
+    const said = this.entries(space).filter((e) => e.kind === KIND_STICKER).sort((a, b) => a.event.time.localeCompare(b.event.time) || a.id.localeCompare(b.id));
+    for (const e of said) {
+      const body = (e.body ?? {}) as Record<string, unknown>;
+      const name = typeof body.name === 'string' ? body.name : '';
+      if (!STICKER_NAME.test(name)) continue;
+      const before = found.get(name);
+      const may = !before || before.by.did === e.event.author || managers.has(e.event.author);
+      if (!may) continue;
+      if (!parseBlobRef(body.image)) found.delete(name);
+      else if (before || found.size < STICKER_LIMIT) found.set(name, { name, image: body.image as string, by: { did: e.event.author, ...((n) => (n ? { name: n } : {}))(this.node.nameOf(e.event.author)) }, time: e.event.time });
+    }
+    return [...found.values()].sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  /** Add a sticker to a space (or put a new picture under a name of your own): an uploaded image, and the name to write between colons. */
+  async addSticker(input: { space: string; name: string; image: string }): Promise<StickerInfo[]> {
+    const space = this.space(input.space);
+    const name = String(input.name ?? '').trim().toLowerCase();
+    if (!STICKER_NAME.test(name)) throw new Error("a sticker's name is 2 to 21 small letters, digits or dashes, starting with a letter");
+    if (!parseBlobRef(input.image)) throw new Error('a sticker is an uploaded image (a wblob: reference)');
+    const now = this.stickers(space.id);
+    const before = now.find((s) => s.name === name);
+    if (before && before.by.did !== this.node.identity.author && !this.managers(this.state(space)).has(this.node.identity.author)) throw new Error(`${space.name} has a sticker :${name}: already`);
+    if (!before && now.length >= STICKER_LIMIT) throw new Error(`${space.name} has ${STICKER_LIMIT} stickers already`);
+    await this.node.publish({ kind: KIND_STICKER, body: { name, image: input.image }, space: space.id });
+    return this.stickers(space.id);
+  }
+
+  /** Take a sticker back: your own, or any as one of those who run the space. */
+  async removeSticker(input: { space: string; name: string }): Promise<StickerInfo[]> {
+    const space = this.space(input.space);
+    const before = this.stickers(space.id).find((s) => s.name === input.name);
+    if (!before) throw new Error(`${space.name} has no sticker :${input.name}:`);
+    if (before.by.did !== this.node.identity.author && !this.managers(this.state(space)).has(this.node.identity.author)) throw new Error(`only ${before.by.name ?? 'who added it'} or those who run ${space.name} remove :${input.name}:`);
+    await this.node.publish({ kind: KIND_STICKER, body: { name: input.name, image: '' }, space: space.id });
+    return this.stickers(space.id);
   }
 
   /** A space's name; a direct chat is named after the other person. */
