@@ -1,0 +1,11 @@
+<!doctype html>
+<!-- Around a view (a chat's widget, a board's lens): its sandboxed frame, and what talks to it (frame.js). -->
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>Weave view</title>
+<style>
+  html, body { margin: 0; height: 100%; background: transparent; }
+  iframe { display: block; border: 0; width: 100%; height: 100%; }
+</style>
+<iframe sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+<script type="module" src="frame.js"></script>

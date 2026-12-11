@@ -1,0 +1,4 @@
+# Put here by build.ts: the node packed for Bare, the Bare runtime and the node's native addons.
+Frameworks/
+Sources/WeaveNode/Resources/
+.build/
