@@ -75,23 +75,24 @@ public final class AvatarRenderer: NSObject, WKScriptMessageHandler, WKNavigatio
     /// A sticker: a person (or their agent) in one of the renderer's scenes, close up ("hello": waving; "coffee": with
     /// a cup). `scenes()` says which there are.
     @MainActor
-    public func sticker(of did: String, agent: String? = nil, scene: String, size: Int = 192) async -> UIImage? {
+    public func sticker(of did: String, agent: String? = nil, scene: String, size: Int = 192, close: Bool = true) async -> UIImage? {
         let who = agent.map { "\(did)·\($0)" } ?? did
         await know(agent == nil ? [did] : [did, who])
-        var job: [String: Any] = ["kind": "sticker", "scene": scene, "size": size, "did": did, "own": figures[who] ?? NSNull()]
+        // Close up (head and shoulders, with what is around them), or all of the figure (a post's picture).
+        var job: [String: Any] = ["kind": "sticker", "scene": scene, "size": size, "frame": close ? "close" : "full", "did": did, "own": figures[who] ?? NSNull()]
         if let agent {
             job["agent"] = agent
             job["person"] = figures[did] ?? NSNull()
         }
         let image = await picture(job)
-        if let image { stickers["\(who)/\(scene)"] = image }
+        if let image { stickers["\(who)/\(scene)/\(close)"] = image }
         return image
     }
 
     /// The same sticker at once, if it was drawn before in this run.
     @MainActor
-    public func stickerIfDrawn(of did: String, agent: String? = nil, scene: String) -> UIImage? {
-        stickers["\(agent.map { "\(did)·\($0)" } ?? did)/\(scene)"]
+    public func stickerIfDrawn(of did: String, agent: String? = nil, scene: String, close: Bool = true) -> UIImage? {
+        stickers["\(agent.map { "\(did)·\($0)" } ?? did)/\(scene)/\(close)"]
     }
 
     private var stickers: [String: UIImage] = [:]

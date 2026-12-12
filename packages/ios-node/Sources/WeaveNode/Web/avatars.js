@@ -8,8 +8,9 @@
  *                     whoever it is (a person's, or an agent's own), null for the one their key makes; for an agent
  *                     without one, its person's body (`person`, or the one their key makes) with a screen for a head
  *                 weaveAvatars.draw(id, {kind: 'group', people: [{did, figure}], width, height})   a group photo
- *                 weaveAvatars.draw(id, {kind: 'sticker', scene, size, did, own, person?, agent?})   whoever it is in a
- *                     scene (a pose with things around it: "hello", "coffee"), close up: a chat's sticker
+ *                 weaveAvatars.draw(id, {kind: 'sticker', scene, size, frame, did, own, person?, agent?})   whoever
+ *                     it is in a scene (a pose with things around it: "hello", "coffee"): close up (a chat's
+ *                     sticker), or frame 'full', all of the figure (a post's picture)
  *                 weaveAvatars.scenes(id)                                             the scenes there are
  *   to the app    {id, url} (a PNG as a data: address) | {id, scenes: [{id, label}]} | {id, error}
  */
@@ -40,7 +41,7 @@ window.weaveAvatars = {
           url = await l.groupSnapshot(job.people.map((p) => p.figure ?? l.Avatar.fromSeed(p.did)), job.width, job.height, {});
         } else {
           const figure = job.own ?? (job.agent ? agentDefault(l, job.person ?? null, job.did, `${job.did}·${job.agent}`) : l.Avatar.fromSeed(job.did));
-          url = job.kind === 'sticker' ? await l.sceneSnapshot(figure, job.scene, job.size, 'close') : await l.snapshot(figure, 'face');
+          url = job.kind === 'sticker' ? await l.sceneSnapshot(figure, job.scene, job.size, job.frame === 'full' ? 'full' : 'close') : await l.snapshot(figure, 'face');
         }
         app({ id, url });
       } catch (error) {

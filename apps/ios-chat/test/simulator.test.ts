@@ -93,6 +93,12 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
     try {
       await pc.createGroup('Familie');
       await pc.say({ space: 'Familie', text: 'Hallo vom Computer' });
+      // A board of the group's, with a post and something said about it.
+      await pc.setBoard({ project: 'Familie', name: 'plaene', title: 'Pläne' });
+      const plan = await pc.submit({ space: 'Familie', board: 'plaene', title: 'Sommerfest im Garten', text: 'Am 12. Juli ab 15 Uhr. Wer bringt was mit?', scene: 'celebrate' });
+      await pc.say({ space: 'Familie', post: plan.id, text: 'Ich bringe Kuchen' });
+      // And one with an image of its own, which shows large.
+      await pc.submit({ space: 'Familie', board: 'plaene', title: 'Die neue Gartenbank', text: 'Frisch gestrichen.', image: await pc.putBlob({ data: PICTURE, type: 'image/png' }) });
       // A mini app of a project of the computer's, sent into the group, with one vote from there.
       const component = readFileSync(await buildComponent(join(import.meta.dirname, '..', '..', '..', 'packages', 'node', 'test', 'helpers', 'wasm-widget-tally.js'), 'board'));
       await pc.createProject({ name: 'Spiele' });
@@ -152,6 +158,13 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
         await new Promise((resolve) => setTimeout(resolve, 300));
         votes = ((await pc.widgetView({ message: tally.id })).state as { votes: Array<{ choice: string }> }).votes.map((v) => v.choice);
       }
+      // The post written on the phone is with the computer.
+      let titles: string[] = [];
+      for (let i = 0; i < 100 && !titles.includes('Einkaufsliste'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        titles = (await pc.posts({ space: 'Familie', board: 'plaene' })).map((p: { title: string }) => p.title);
+      }
+      expect(titles).toEqual(expect.arrayContaining(['Sommerfest im Garten', 'Einkaufsliste']));
       if (views) expect(votes).toEqual(expect.arrayContaining(['pasta', 'pizza']));
     } finally {
       clearInterval(answering);

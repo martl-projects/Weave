@@ -4,7 +4,10 @@ import WeaveNode
 /// One chat, a group's or a direct one, as a stream of lines, the way a live chat reads (martl, 10.12.2026: like
 /// Twitch's, not the bubbles a phone's messenger has): each line is who, in their own colour, and what, all on the
 /// left, close together; the time stands between them where a while went by. What others write comes by itself. A
-/// mini app is a card in the stream and opens large; a group's lenses are behind the button at the top.
+/// mini app is a card in the stream and opens large; a group's boards are behind the button at the top.
+///
+/// A post's chat is the same stream under the post itself (its picture, its text, the person's vote): what is talked
+/// about stands on top, the talk runs below.
 final class ChatViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextViewDelegate {
     /// What the table shows: when (where a day begins or a while went by), or a message's line.
     private enum Row {
@@ -17,6 +20,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     private let space: Space
     private let direct: Bool
+    /// The post this is the chat of, and its head above the stream.
+    private var post: Post?
+    private var head: PostHeaderView?
     private var rows: [Row] = []
     private var count = 0
     private let table = UITableView(frame: .zero, style: .plain)
@@ -31,9 +37,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private var watching: NSObjectProtocol?
     private var keyboard: NSObjectProtocol?
 
-    init(space: Space, title: String, direct: Bool) {
+    init(space: Space, title: String, direct: Bool, post: Post? = nil) {
         self.space = space
         self.direct = direct
+        self.post = post
         super.init(nibName: nil, bundle: nil)
         self.title = title
     }
@@ -77,10 +84,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         table.translatesAutoresizingMaskIntoConstraints = false
         // A group's boards that show through a lens.
         if !direct {
-            let lenses = UIBarButtonItem(image: UIImage(systemName: "square.stack.3d.up"), style: .plain, target: self, action: #selector(lenses))
-            lenses.accessibilityLabel = "Lenses"
-            lenses.tintColor = Theme.ink
-            navigationItem.rightBarButtonItem = lenses
+            let boards = UIBarButtonItem(image: UIImage(systemName: "square.stack.3d.up"), style: .plain, target: self, action: #selector(boards))
+            boards.accessibilityLabel = "Boards"
+            boards.tintColor = Theme.ink
+            navigationItem.rightBarButtonItem = boards
         }
 
         // The line to write in: a pill on a bar of frosted glass, the stream running under it.
@@ -101,7 +108,15 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         field.textContainerInset = UIEdgeInsets(top: 11, left: 12, bottom: 11, right: 12)
         field.accessibilityIdentifier = "message"
         field.translatesAutoresizingMaskIntoConstraints = false
-        hint.text = "Send a message"
+        hint.text = post == nil ? "Send a message" : "Say something about it"
+        if let post {
+            // The post itself, above what is said about it.
+            let head = PostHeaderView()
+            head.show(post)
+            head.onVote = { [weak self] value in self?.vote(value) }
+            self.head = head
+            table.tableHeaderView = head
+        }
         hint.font = field.font
         hint.textColor = Theme.faint
         hint.translatesAutoresizingMaskIntoConstraints = false
@@ -179,14 +194,23 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         Task { @MainActor in
             do {
                 let wasAtEnd = self.rows.isEmpty || (self.table.indexPathsForVisibleRows?.last?.row ?? 0) >= self.rows.count - 2
-                let messages: [Message] = try await AppDelegate.node.call("messages", [self.space.id])
+                // A post's chat is asked for by the post.
+                var asking: [Any] = [self.space.id]
+                if let post = self.post { asking.append(["post": post.id]) }
+                let messages: [Message] = try await AppDelegate.node.call("messages", asking)
+                // The post may have changed too (a vote, an edit).
+                if let id = self.post?.id, let now: Post = try? await AppDelegate.node.call("post", [id]) {
+                    self.post = now
+                    self.head?.show(now)
+                    self.fitHead()
+                }
                 let own = await Stickers.ofGroup(self.space.id)
                 self.group = Dictionary(own.map { ($0.name, $0.image) }, uniquingKeysWith: { first, _ in first })
                 let grew = messages.count != self.count
                 self.count = messages.count
                 self.rows = Self.laidOut(messages)
                 self.table.reloadData()
-                self.table.backgroundView = messages.isEmpty ? Self.quiet() : nil
+                self.table.backgroundView = messages.isEmpty && self.post == nil ? Self.quiet() : nil
                 if wasAtEnd, grew { self.toEnd(animated: false) }
             } catch {
                 self.navigationItem.prompt = error.localizedDescription
@@ -227,7 +251,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         textViewDidChange(field)
         Task { @MainActor in
             do {
-                try await AppDelegate.node.call("say", [["space": self.space.id, "text": text]])
+                var saying: [String: Any] = ["space": self.space.id, "text": text]
+                if let post = self.post { saying["post"] = post.id }
+                try await AppDelegate.node.call("say", [saying])
                 self.load()
             } catch {
                 self.field.text = text
@@ -254,8 +280,36 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
-    @objc private func lenses() {
-        navigationController?.pushViewController(LensesViewController(space: space), animated: true)
+    @objc private func boards() {
+        navigationController?.pushViewController(BoardsViewController(space: space), animated: true)
+    }
+
+    /// The person's vote on the post: 1 for it, 0 to take that back.
+    private func vote(_ value: Int) {
+        guard let post else { return }
+        Task { @MainActor in
+            do {
+                let now: Post = try await AppDelegate.node.call("upvote", [["target": post.id, "value": value]])
+                self.post = now
+                self.head?.show(now)
+            } catch {
+                self.navigationItem.prompt = error.localizedDescription
+            }
+        }
+    }
+
+    /// The post's head takes the height its text needs, at the table's width.
+    private func fitHead() {
+        guard let head, table.bounds.width > 0 else { return }
+        let fits = head.systemLayoutSizeFitting(CGSize(width: table.bounds.width, height: 0), withHorizontalFittingPriority: .required, verticalFittingPriority: .fittingSizeLevel)
+        guard abs(head.frame.height - fits.height) > 0.5 || head.frame.width != table.bounds.width else { return }
+        head.frame = CGRect(x: 0, y: 0, width: table.bounds.width, height: fits.height)
+        table.tableHeaderView = head
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        fitHead()
     }
 
     /// The line grows with what is written, up to five lines; then it scrolls.
