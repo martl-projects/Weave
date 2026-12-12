@@ -11,8 +11,8 @@ import type { Did } from '@weave/core';
  *   plans/<code>.json   {code, by, sealed, check, preview?, uses?, used, expires?, revoked?, created}
  *   plans/<code>.png    the preview's picture
  *   planners.json       the identities the operator lets put plans (weave-storage planner <did>); "*" lets anyone,
- *                       within limits: a few links at once, and a few new accounts a day through their links
- *   accounts.json       when each open planner's links last made accounts (for that limit)
+ *                       within limits: a few links at once, and the new accounts their allowance has
+ *                       (storageallowances.ts)
  *
  * Taking a plan counts a use and, for someone without an account, hands out a one-time account invitation: the link is
  * the invitation, so the operator no longer makes them by hand. To take one, a client shows the key's check (a hash
@@ -33,10 +33,8 @@ const MAX_USES = 100_000;
 const MAX_PLANS_PER_PLANNER = 500;
 /** In planners.json: anyone may put plans, within the limits below (an open storage node). */
 export const ANYONE = '*';
-/** An open planner (not named by the operator): links at once, and accounts made through them a day. */
+/** An open planner (not named by the operator): links at once. */
 const OPEN_PLANS = 20;
-const OPEN_ACCOUNTS_PER_DAY = 20;
-const DAY_MS = 86_400_000;
 const MAX_HELLO = 4000;
 const MAX_HELLOS = 1000;
 /** Spaces a link may let into, and passes not shown yet that a link keeps (the oldest go first). */
@@ -155,19 +153,6 @@ export class PlanStore {
     return planners.includes(did) || planners.includes(ANYONE);
   }
 
-  /** Accounts made through an open planner's links in the last day; `add` counts one more. */
-  #accountsToday(by: Did, add = false): number {
-    const path = join(this.#root, 'accounts.json');
-    const all = existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as Record<string, string[]>) : {};
-    const since = Date.now() - DAY_MS;
-    const recent = (all[by] ?? []).filter((t) => Date.parse(t) > since);
-    if (add) {
-      all[by] = [...recent, new Date().toISOString()];
-      writeJson(path, all);
-    }
-    return recent.length;
-  }
-
   #path(code: string): string {
     return join(this.#dir, `${code}.json`);
   }
@@ -230,17 +215,17 @@ export class PlanStore {
     return plan && this.#live(plan) ? { sealed: plan.sealed, by: plan.by } : undefined;
   }
 
-  /** Take a use, with the key's check. `account`: the taker has none yet, so it gets an invitation for one. */
-  take(code: unknown, check: unknown, account: boolean, invite: () => string): { invite?: string; pass?: string } {
+  /**
+   * Take a use, with the key's check. `account`: the taker has none yet, so it gets an invitation for one, which
+   * `count` takes from the allowance of the link's creator (and refuses, once that is used up). A planner the operator
+   * named has no such limit.
+   */
+  take(code: unknown, check: unknown, account: boolean, invite: () => string, count: (by: Did) => void = () => {}): { invite?: string; pass?: string } {
     const plan = this.#read(code);
     if (!plan || !this.#live(plan)) throw new Error('this invite link no longer works');
     const given = Buffer.from(typeof check === 'string' ? hashOf(check) : '');
     if (given.length !== plan.check.length || !timingSafeEqual(given, Buffer.from(plan.check))) throw new Error('that is not this link');
-    // An open planner's links make a few accounts a day: enough for friends, not for filling the node.
-    if (account && !this.#named(plan.by)) {
-      if (this.#accountsToday(plan.by) >= OPEN_ACCOUNTS_PER_DAY) throw new Error('this link has made all the new accounts it may today: try again tomorrow, or open it with the Weave you have');
-      this.#accountsToday(plan.by, true);
-    }
+    if (account && !this.#named(plan.by)) count(plan.by);
     plan.used++;
     // A link into spaces: a pass, for whoever took this use to be let into them here (admit).
     const pass = plan.admit?.length ? randomBytes(18).toString('base64url') : undefined;

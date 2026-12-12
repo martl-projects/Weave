@@ -2145,6 +2145,10 @@ export class WeaveNode implements Backend {
     return this.#onboarding.revoke(code);
   }
 
+  roomLink(): Promise<string> {
+    return Promise.resolve(`${storageFor(WEB_PAGE)}/buy#${this.identity.author}`);
+  }
+
   lookAtOnboardLink(link: string, storage?: string): ReturnType<Onboarding['look']> {
     return this.#onboarding.look(link, storage);
   }

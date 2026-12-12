@@ -72,9 +72,9 @@ describe('onboarding links on a storage node', { timeout: 60_000 }, () => {
     await client.revokePlan(stranger, codes.pop()!);
     codes.push(await client.putPlan(stranger, { sealed: 'again', check: 'c' }));
 
-    // 20 new accounts a day through their links; who has Weave already still comes in.
+    // 20 new accounts through their links, ever (the free allowance); who has Weave already still comes in.
     for (let i = 0; i < 20; i++) expect((await client.takePlan(codes[i % codes.length], 'c', true)).invite).toBeTruthy();
-    await expect(client.takePlan(codes[0], 'c', true)).rejects.toThrow(/all the new accounts it may today/);
+    await expect(client.takePlan(codes[0], 'c', true)).rejects.toThrow(/invited all the new people they may/);
     expect(await client.takePlan(codes[0], 'c', false)).toEqual({});
 
     // Named by the operator: none of those limits.

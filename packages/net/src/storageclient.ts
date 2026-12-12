@@ -196,6 +196,15 @@ export class StorageClient {
     return { id: identity.did, sig: b64u.encode(sign(planMessage(this.#channel.handshakeHash), identity.keys.secretKey)) };
   }
 
+  /**
+   * What this account's person may use at the node: bytes for each of their accounts, new accounts through their
+   * onboarding links (and how many were made), and the day a grant ends.
+   */
+  async allowance(): Promise<{ storage: number; accounts: number; made: number; until?: string }> {
+    const { storage, accounts, made, until } = await this.#ask({ t: 'allowance' });
+    return { storage: storage as number, accounts: accounts as number, made: made as number, ...(typeof until === 'string' ? { until } : {}) };
+  }
+
   /** Put an onboarding link's plan, as its creator; the node answers with its code. */
   async putPlan(identity: SigningIdentity, plan: PutPlan): Promise<string> {
     return (await this.#ask({ t: 'plan.put', ...this.#planProof(identity), ...plan })).code as string;

@@ -324,6 +324,24 @@ export function YourLinks() {
   );
 }
 
+/** More room at the storage node than everyone has for free: its page for that, in a browser of its own (Keys & devices). */
+export function MoreRoom() {
+  const { t } = useTexts();
+  const open = async () => {
+    const url = await api<string>('roomLink');
+    window.open(url, '_blank', 'noopener');
+  };
+  return (
+    <fieldset className="link-list">
+      <legend>{t('room.title')}</legend>
+      <div className="field-row">
+        <span className="grow small muted">{t('room.about')}</span>
+        <AsyncButton onClick={open}>{t('room.button')}</AsyncButton>
+      </div>
+    </fieldset>
+  );
+}
+
 const KIND_ICON: Record<LinkTarget['kind'], IconName> = { me: 'user', space: 'zap', board: 'notes', post: 'pencil', website: 'globe' };
 
 export { joinLinkOf, ONBOARD_IN_TEXT } from './joinlink.ts';

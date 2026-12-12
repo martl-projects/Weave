@@ -7,6 +7,13 @@
 //   weave-storage invites   the invitations not used up yet
 //   weave-storage planner <did> [--off]   let a Weave identity make onboarding links here (or no longer); * lets anyone,
 //                           within limits; no did: the list
+//   weave-storage allowance <did> [--storage 10G] [--new-accounts 500] [--until 2027-12-31] [--off]
+//                           give a person more than the free allowance: bytes for each of their accounts, new accounts
+//                           through their onboarding links; --off: the free allowance again; no did: the grants
+//   weave-storage paddle [--secret pdl_ntfset_…] [--token live_…] [--sandbox | --live]
+//                           [--price pri_… --storage 10G --new-accounts 500 --title "…" | --price pri_… --off]
+//                           paying for more through Paddle: the secret Paddle signs its word with (POST /paddle), the
+//                           page's token, and what a subscription to a price gives; alone: how it is (never the secret)
 //   weave-storage open      new accounts without an invitation: --per-day 50, --per-address 3; --off: by invitation
 //                           again; neither: what it is now
 //   weave-storage stats-token   a new token for GET /stats (the old one stops working); it's shown once
@@ -16,7 +23,7 @@
 
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { PlanStore, StorageNode, storageServer, swarmNetwork } from '@weave/node';
+import { AllowanceStore, paddleIn, PlanStore, setPaddleIn, StorageNode, storageServer, swarmNetwork } from '@weave/node';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -31,6 +38,15 @@ const { values, positionals } = parseArgs({
     accounts: { type: 'string', default: '1' },
     off: { type: 'boolean', default: false },
     'per-day': { type: 'string' },
+    storage: { type: 'string' },
+    'new-accounts': { type: 'string' },
+    until: { type: 'string' },
+    secret: { type: 'string' },
+    token: { type: 'string' },
+    sandbox: { type: 'boolean', default: false },
+    live: { type: 'boolean', default: false },
+    price: { type: 'string' },
+    title: { type: 'string' },
     'per-address': { type: 'string', default: '3' },
     'at-once': { type: 'string' },
     'relay-per-address': { type: 'string', default: '2' },
@@ -44,6 +60,13 @@ if (!dir) {
 }
 
 const command = positionals[0];
+
+// 500M, 10G, or plain bytes.
+const bytes = (text: string): number => {
+  const size = /^(\d+(?:\.\d+)?)([KMGT])?$/i.exec(text);
+  if (!size) throw new Error('storage is a size: 500M, 10G');
+  return Math.round(Number(size[1]) * 1024 ** ' KMGT'.indexOf((size[2] ?? ' ').toUpperCase()));
+};
 
 if (command === 'invite') {
   const code = StorageNode.inviteIn(resolve(dir), Number(values.accounts));
@@ -61,6 +84,25 @@ if (command === 'invite') {
   }
   const list = did ? PlanStore.allowIn(resolve(dir), did as `did:key:z${string}` | '*', !values.off) : PlanStore.plannersIn(resolve(dir));
   console.log(list.length ? list.join('\n') : '(nobody makes onboarding links here yet)');
+} else if (command === 'allowance') {
+  const did = positionals[1];
+  if (did && !/^did:key:z[1-9A-HJ-NP-Za-km-z]+$/.test(did)) {
+    console.error('an allowance is a person\'s: their Weave identity (did:key:z…)');
+    process.exit(1);
+  }
+  const grant = values.off ? undefined : { ...(values.storage ? { storage: bytes(values.storage) } : {}), ...(values['new-accounts'] ? { accounts: Number(values['new-accounts']) } : {}), ...(values.until ? { until: values.until } : {}) };
+  const said = values.off || values.storage || values['new-accounts'];
+  const grants = did && said ? AllowanceStore.grantIn(resolve(dir), did as `did:key:z${string}`, grant) : AllowanceStore.grantsIn(resolve(dir));
+  const lines = Object.entries(grants).flatMap(([person, bySource]) => Object.entries(bySource).map(([source, g]) => `${person}  ${source}: ${g.storage ? `${(g.storage / 1024 ** 3).toFixed(1)} GB` : 'no storage'}, ${g.accounts ?? 'no'} new accounts${g.until ? `, until ${g.until.slice(0, 10)}` : ''}`));
+  console.log(lines.length ? lines.join('\n') : '(everyone has the free allowance)');
+} else if (command === 'paddle') {
+  const offer = values.price && !values.off ? { ...(values.title ? { title: values.title } : {}), ...(values.storage ? { storage: bytes(values.storage) } : {}), ...(values['new-accounts'] ? { accounts: Number(values['new-accounts']) } : {}) } : undefined;
+  const changes = values.secret !== undefined || values.token !== undefined || values.sandbox || values.live || values.price !== undefined;
+  const now = changes
+    ? setPaddleIn(resolve(dir), { ...(values.secret !== undefined ? { secret: values.secret } : {}), ...(values.token !== undefined ? { token: values.token } : {}), ...(values.sandbox ? { sandbox: true } : values.live ? { sandbox: false } : {}), ...(values.price !== undefined ? { price: values.price, offer: values.off ? null : offer } : {}) })
+    : paddleIn(resolve(dir));
+  console.log(`${now.secret ? 'listens to Paddle (POST /paddle)' : 'no secret yet: it takes no word from Paddle'}${now.sandbox ? ', sandbox' : ''}${now.token ? ', with a token for the page' : ''}`);
+  for (const [price, o] of Object.entries(now.offers)) console.log(`${price}  ${o.title ? `${o.title}: ` : ''}${o.storage ? `${(o.storage / 1024 ** 3).toFixed(1)} GB` : ''}${o.storage && o.accounts ? ', ' : ''}${o.accounts ? `${o.accounts} new accounts` : ''}`);
 } else if (command === 'open') {
   const settings = values.off ? undefined : values['per-day'] ? { perDay: Number(values['per-day']), perAddress: Number(values['per-address']) } : StorageNode.openSettingsIn(resolve(dir));
   const now = values.off || values['per-day'] ? StorageNode.openIn(resolve(dir), settings) : settings;
@@ -90,6 +132,6 @@ if (command === 'invite') {
   process.once('SIGINT', () => void stop());
   process.once('SIGTERM', () => void stop());
 } else {
-  console.error('weave-storage run | invite | invites | planner | open | stats-token');
+  console.error('weave-storage run | invite | invites | planner | allowance | paddle | open | stats-token');
   process.exit(1);
 }

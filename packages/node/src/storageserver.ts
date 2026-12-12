@@ -8,6 +8,8 @@ import { LINK_MS } from './browserlink.ts';
 import { patient } from './patient.ts';
 import type { StorageNode } from './storagenode.ts';
 import { playManifest, playTags, previewTags } from '@weave/core';
+import { BUY_PAGE } from './storagebuy.ts';
+import { paddleIn, takePaddle } from './storagepaddle.ts';
 import { PLAN_CODE } from './storageplans.ts';
 import { textSocket } from './websocket.ts';
 
@@ -278,6 +280,32 @@ export function linkHandovers(behindProxy: boolean | undefined, origins: Iterabl
 }
 
 /**
+ * Paddle's word about a subscription (storagepaddle.ts): signed with the secret Paddle and this node share, it gives the
+ * person it names what they pay for. Paddle wants 200 within five seconds, and tries again otherwise.
+ */
+function paddleTo(node: StorageNode, req: IncomingMessage, res: ServerResponse): void {
+  const done = (status: number) => void res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end('{}');
+  if (req.method !== 'POST') return done(405);
+  const chunks: Buffer[] = [];
+  let size = 0;
+  req.on('data', (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > 256 * 1024) {
+      done(413);
+      req.destroy();
+    } else chunks.push(chunk);
+  });
+  req.on('end', () => {
+    if (res.headersSent) return;
+    try {
+      done({ taken: 200, ignored: 200, unsigned: 401, off: 404 }[takePaddle(node.dir, String(req.headers['paddle-signature'] ?? ''), Buffer.concat(chunks).toString('utf8'))]);
+    } catch {
+      done(400);
+    }
+  });
+}
+
+/**
  * A sender's push (docs/web-push.md, stage 3): `{from, sealed}` to one of this node's push addresses, sealed by the
  * sender to that browser's push key. Only someone the address was sealed to knows it; the limits count per sender.
  */
@@ -325,6 +353,14 @@ export function storageServer(node: StorageNode, options: StorageServerOptions):
       return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' }).end(JSON.stringify(node.stats()));
     }
     if (url.pathname.startsWith('/link/')) return handover(req, res, url.pathname.slice('/link/'.length));
+    if (url.pathname === '/paddle') return paddleTo(node, req, res);
+    // Where more room is bought (storagebuy.ts): a page of its own, which nothing may put in a frame.
+    if (url.pathname === '/buy') return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' }).end(BUY_PAGE);
+    // What can be bought here, for a page to offer: nothing secret (the prices, what each gives, the page's token).
+    if (url.pathname === '/offers') {
+      const { secret: _, ...open } = paddleIn(node.dir);
+      return res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' }).end(JSON.stringify(open));
+    }
     if (url.pathname.startsWith('/push/')) return pushTo(node, req, res, url.pathname.slice('/push/'.length));
     // An onboarding link's preview: open by design, and nothing of the sealed plan. Fetching it counts no use.
     // A game's own app (/play/<code>): its name and icon, open like the preview, while its link isn't taken back.

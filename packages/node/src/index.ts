@@ -139,6 +139,8 @@ export { relayAddress, relayedDht } from './relayed.ts';
 export { OPEN_INVITE, StorageNode, swarmNetwork, type OpenRelay, type OpenSignup, type StorageNetwork, type StorageNetworks, type StorageOptions, type StorageStats } from './storagenode.ts';
 export { previewTags } from '@weave/core';
 export { linkHandovers, originMatches, relayUpgrade, storageServer, storageUpgrades, type StorageServerOptions } from './storageserver.ts';
+export { AllowanceStore, FREE_ACCOUNTS, type Allowance, type Grant } from './storageallowances.ts';
+export { paddleIn, setPaddleIn, takePaddle, type PaddleOffer, type PaddleSettings } from './storagepaddle.ts';
 export { PLAN_CODE, PlanStore, type PlanInfo, type PlanPreview, type PlanPreviewInfo } from './storageplans.ts';
 export { acceptWebSocket, textSocket } from './websocket.ts';
 export { decodePhoneLink, PHONE_METHODS, RemoteLink, serveRemote, serveRemoteOverWebSocket, type PairedPhone, type RemoteOptions, type PairingOffer, type PhoneLink, type RemoteConnection } from './remote.ts';

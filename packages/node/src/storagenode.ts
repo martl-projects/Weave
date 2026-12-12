@@ -6,6 +6,7 @@ import { admitMessage, LineChannel, PeerSession2, planMessage, sharedDht, signin
 import { BlobStore } from './blobstore.ts';
 import { LargeFiles } from './largefiles.ts';
 import { SqliteStore } from './sqlitestore.ts';
+import { AllowanceStore, FREE_ACCOUNTS } from './storageallowances.ts';
 import { PlanStore } from './storageplans.ts';
 import type HyperDHT from 'hyperdht';
 import type { PushSubscriptionData, VapidKeys } from './webpush.ts';
@@ -256,6 +257,9 @@ export class StorageNode {
   readonly #options: StorageOptions;
   /** Onboarding links' plans, sealed, and their previews (storageplans.ts). */
   readonly plans: PlanStore;
+  /** Its folder: what the operator's commands and a payment's word write to while it runs. */
+  readonly dir: string;
+  readonly allowances: AllowanceStore;
   #closing = false;
   /** Tickets for the relay, by their hash: whose, and until when. */
   readonly #tickets = new Map<string, { id: Did; until: number; again?: boolean }>();
@@ -267,8 +271,10 @@ export class StorageNode {
   private constructor(options: StorageOptions) {
     this.#options = options;
     this.#dir = options.dir;
+    this.dir = options.dir;
     mkdirSync(join(this.#dir, 'accounts'), { recursive: true });
     this.plans = new PlanStore(this.#dir);
+    this.allowances = new AllowanceStore(this.#dir);
   }
 
   /** Open a storage node: every account comes back and takes its place on the network. */
@@ -813,6 +819,24 @@ export class StorageNode {
     return true;
   }
 
+  /**
+   * The person a key acts for, as the key events this node holds say; a key it knows nothing of is a person of its own
+   * (someone who makes links here and keeps nothing here).
+   */
+  #personOf(key: Did): Did {
+    for (const account of this.#accounts.values()) {
+      const authority = account.replica.authority;
+      if (authority.isLive(key)) return authority.personOf(key);
+    }
+    return key;
+  }
+
+  /** Whose an account is: the person whose key vouched for its holder. None before a device of theirs said so. */
+  #owner(account: Account): Did | undefined {
+    const vouch = account.file.vouch?.key;
+    return vouch ? account.replica.authority.personOf(vouch) : undefined;
+  }
+
   #usedBy(account: Account): number {
     let used = 0;
     for (const name of readdirSync(account.dir)) if (name.startsWith('log.sqlite')) used += statSync(join(account.dir, name)).size;
@@ -822,7 +846,9 @@ export class StorageNode {
   /** Look at what an account uses: over its quota it stops collecting, under it again it goes on. */
   measure(id: Did): { used: number; quota: number; over: boolean } {
     const account = this.#accounts.get(id)!;
-    const quota = account.file.quota ?? this.#options.quota ?? QUOTA;
+    // What its person was granted, or the node's quota for everyone.
+    const owner = this.#owner(account);
+    const quota = (owner && this.allowances.of(owner).storage) ?? account.file.quota ?? this.#options.quota ?? QUOTA;
     const used = this.#usedBy(account);
     const over = used > quota;
     if (over !== account.over) {
@@ -950,7 +976,7 @@ export class StorageNode {
           return plan ? channel.send({ t: 'ok', ...plan }) : no('this invite link no longer works');
         }
         case 'plan.take': {
-          const taken = this.plans.take(m.code, m.check, m.account === true, () => this.invite());
+          const taken = this.plans.take(m.code, m.check, m.account === true, () => this.invite(), (by) => this.allowances.makeAccount(this.#personOf(by)));
           return channel.send({ t: 'ok', ...taken });
         }
         case 'plan.admit': {
@@ -1102,6 +1128,13 @@ export class StorageNode {
           if (!isText(m.address, 64)) return no('which address?');
           const sent = await this.push(m.address, { from: mine.file.id, sealed: m.sealed });
           return sent === 'sent' ? channel.send({ t: 'ok' }) : no(sent === 'unknown' ? 'no such push address here' : sent === 'limit' ? 'too many pushes in the last hour' : "the push service didn't take it");
+        }
+        case 'allowance': {
+          // What this account's person may use here: storage for each account, and new accounts through their links.
+          const owner = this.#owner(mine);
+          const { quota } = this.measure(mine.file.id);
+          const { accounts, made, until } = owner ? this.allowances.of(owner) : { accounts: FREE_ACCOUNTS, made: 0, until: undefined };
+          return channel.send({ t: 'ok', storage: quota, accounts, made, ...(until ? { until } : {}) });
         }
         case 'usage': {
           const { used, quota, over } = this.measure(mine.file.id);
