@@ -2,6 +2,40 @@
 
 Every release of Weave, newest first. Versions follow semantic versioning; while it is 0.x, any minor release may change the protocol.
 
+## v0.43.0 · 2026-12-13
+
+- A large file in a chat is saved by its own address, not asked of the blob store
+- A place just joined says that what was said there is still on its way, and a browser's join through its storage node has a test
+- A phone's screen reads a widget's component from its file, and says how its start went
+- A view served by a phone's own node loads its scripts and styles on an iPhone
+- A phone opens sealed events with its own libsodium: an account of 66,000 events opens in 5 s, not 54
+- A sealed event is opened once: decoding everything again takes what was opened before
+- A relayed line waits four minutes for a busy node, not 45 seconds
+- The relay for anyone doesn't wait for its DHT node to say it knows the network
+- A relay for anyone brings a phone on a mobile network to its peers, and linking says how far it is
+- A big account's browser link fits what the storage node takes
+- A phone with its own node says which code it needs when given the pairing code
+- A phone with its own node reads a computer's link from its screen
+- A phone with its own node can be left, as a browser can
+- Pushes reach the phone app while it is closed, through Apple, and its extension opens them
+- A phone with its own node visits websites, runs Badges and From Weave, and hides what needs a computer
+- A phone with its own node shows avatars and answers what its node can do alone
+- The README says who gets a space's events today: its members, not every peer
+- A space you asked to join says that your request is waiting, and for whom
+- A storage node tells the peers it has before the DHT has its new meeting points
+- A new key reaches a device whose only way is its storage node
+- A phone's WebSocket reads on after a large message, and a leave is taken from someone who holds only an older key
+- A space left stays left, and a space written into without a join still counts as never joined
+- Following a link doesn't wait for the DHT at its meeting points
+- A join is written before the network is waited for, and a group kept without one is joined when its link is followed again
+- The door check waits three minutes, and doesn't wait on leaving the network
+- Weave no longer jumps in front of other work: an agent opening it (weave_open_in_app) brings it up beside Weave or the Claude app, and elsewhere (Codex, an editor) flashes and asks with a notification; the weave command started as the app (a harness dropping ELECTRON_RUN_AS_NODE) runs as the command, never raising the open window
+- The People settings split what counts for everyone from what this device alone decides, and say what each does: who hands out the data and who sees whose IP address, hosting releases on the storage node, hiding this device's address
+- Questions about a space, a kind or an author read only those events (Replica.select, by the store's indexes), not the whole log
+- A service's events read the service as kept once, not once per event, and the app waits up to 2 minutes for a daemon that is still starting
+- The settings under People ask one plain question each: releases are hosted (No, Latest, All) with a picture of where they go, and the other boxes say in a line what they do
+- A device keeps a project's releases ahead when its person says so, and hands them to its storage node
+
 ## v0.42.1 · 2026-12-05
 
 - A hello that shares nothing new asks no keeper again, and the keep tags of all kept spaces come from one reading of the log
