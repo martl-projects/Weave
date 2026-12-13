@@ -4,6 +4,7 @@ import { parseFileRef, type Attachment } from '@weave/core';
 import { bridge } from './bridge.ts';
 import { api, blobUrl, shrinkImage } from './lib.ts';
 import { Icon } from './icons.tsx';
+import { saveAttachment } from './saving.ts';
 import { t, useTexts } from './texts.tsx';
 
 /*
@@ -194,23 +195,28 @@ function FetchState({ state }: { state: BlobState & { fetch(): Promise<unknown> 
   return null;
 }
 
-/** A file in the chat: name, type and size, and a button to save it (which fetches it first). */
+/** A file in the chat: name, type and size, and a button to save it (which fetches a small one first; a large one is saved by its own address). */
 function FileAttachment({ file }: { file: Attachment }) {
   const { t } = useTexts();
   const blob = useBlob(file.ref, false);
+  const large = !!parseFileRef(file.ref);
   const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState<string>();
   const save = async () => {
     setSaving(true);
+    setFailed(undefined);
     try {
-      if (await blob.fetch()) await saveBlob(file);
-    } catch {
-      // The state shows what went wrong (or the share sheet was dismissed).
+      await saveAttachment(file, { fetchBlob: blob.fetch, save: () => saveBlob(file) });
+    } catch (error) {
+      // A small file's state shows what went wrong (or the share sheet was dismissed); a large one has no state of its own.
+      if (large && (error as Error)?.name !== 'AbortError') setFailed((error as Error)?.message ?? t('file.unavailable'));
     } finally {
       setSaving(false);
     }
   };
+  const state = large ? { status: failed ? ('missing' as const) : ('idle' as const), error: failed, fetch: save } : blob;
   return (
-    <div className={`file-card ${blob.status}`}>
+    <div className={`file-card ${state.status}`}>
       <Icon name="file" />
       <span className="file-name" title={file.name}>
         {file.name}
@@ -218,7 +224,7 @@ function FileAttachment({ file }: { file: Attachment }) {
       <span className="file-meta">
         {fileSize(file.size)} · {file.type}
       </span>
-      <FetchState state={blob} />
+      <FetchState state={state} />
       <button className="file-save" title={t('file.save.file')} disabled={saving} onClick={() => void save()}>
         <Icon name="download" /> {t('button.save')}
       </button>
