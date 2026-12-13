@@ -49,6 +49,41 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(line("Unser eigener").waitForExistence(timeout: 60), "the computer's line with the group's sticker didn't come")
         sleep(4)
         shot("5-answer")
+        // The picture, tapped, fills the screen, and closes again.
+        app.images.matching(NSPredicate(format: "label == %@", "Picture")).firstMatch.tap()
+        XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 20), "the picture didn't open large")
+        shot("5a0-picture")
+        app.buttons["Close"].tap()
+        sleep(1)
+        // A line held down: a reaction to it, then an answer to it.
+        line("Antwort vom Computer").press(forDuration: 1.2)
+        let thumb = app.buttons["👍"]
+        XCTAssertTrue(thumb.waitForExistence(timeout: 20), "the held line offered no reactions: " + app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        shot("5a-held")
+        thumb.tap()
+        XCTAssertTrue(line("Antwort vom Computer   👍").waitForExistence(timeout: 30), "the reaction isn't on the line")
+        line("Antwort vom Computer").press(forDuration: 1.2)
+        XCTAssertTrue(app.buttons["Reply"].waitForExistence(timeout: 20), "the held line offered no reply")
+        app.buttons["Reply"].tap()
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Answering Lena'")).firstMatch.waitForExistence(timeout: 20), "what is answered isn't said above the line")
+        field.typeText("Danke dir")
+        shot("5a2-answering")
+        app.buttons["send"].tap()
+        XCTAssertTrue(line("@Lena Danke dir").waitForExistence(timeout: 30), "the answer isn't in the chat")
+        // A photo, as far as the simulator's photo picker lets a check drive it (as with the group's sticker below).
+        let pictures = app.images.matching(NSPredicate(format: "label == 'Picture'"))
+        let before = pictures.count
+        app.buttons["Photo"].tap()
+        sleep(4)
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.43)).tap()
+        sleep(8)
+        if app.buttons["send"].isHittable, pictures.count > before {
+            shot("5a3-photo")
+        } else if !app.buttons["send"].isHittable {
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.125)).tap()
+            sleep(2)
+        }
+        shot("5a4-after")
         // The person's own stickers: one chosen goes into the line as its code, and out.
         app.buttons["Stickers"].tap()
         let hello = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Hello")).firstMatch
@@ -111,6 +146,7 @@ final class ChatUITests: XCTestCase {
         // Back up to the mini app, which the new lines pushed out of sight.
         app.tables.firstMatch.swipeDown()
         app.tables.firstMatch.swipeDown()
+        app.tables.firstMatch.swipeDown()
 
         // The mini app the computer sent: nothing of it runs before it is approved.
         app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Pizza oder Pasta'")).firstMatch.tap()
@@ -135,6 +171,10 @@ final class ChatUITests: XCTestCase {
         web.buttons["Pizza"].tap()
         XCTAssertTrue(web.staticTexts["Votes: pasta, pizza"].waitForExistence(timeout: 60), "the vote from the view wasn't counted")
         shot("8-voted")
+        // Back in the chat it stands open where it was sent, with the same state.
+        app.navigationBars.buttons.firstMatch.tap()
+        XCTAssertTrue(app.webViews.firstMatch.staticTexts["Votes: pasta, pizza"].waitForExistence(timeout: 120), "the mini app isn't open in the chat")
+        shot("9-open-in-chat")
     }
 
     /// A line of the chat that says this (after its time and its sender).

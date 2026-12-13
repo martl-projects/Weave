@@ -44,6 +44,8 @@ struct Message: Decodable {
     struct Widget: Decodable {
         let title: String
         let name: String
+        /// How tall its view asks to be in a chat.
+        let height: Int?
     }
 
     struct Reply: Decodable {
@@ -144,6 +146,8 @@ final class ChatsViewController: UITableViewController {
         var people: [String] = []
         var preview: String
         var time: Date?
+        /// How much waits there unread, as the person's hint services count it (Unread).
+        var unread = 0
     }
 
     private var chats: [Chat] = []
@@ -216,6 +220,16 @@ final class ChatsViewController: UITableViewController {
                     // Its members, for its photo.
                     let members = (try? await node.call("members", [group.id]) as? [[String: Any]]) ?? []
                     chats.append(Chat(space: group, title: group.name, direct: false, people: members.compactMap { $0["did"] as? String }, preview: last.last.map { Self.preview($0) } ?? "", time: time))
+                }
+                // What waits unread in each, asked in one go.
+                if let answers = try? await node.call("hints", [["slot": "place", "subjects": chats.map { ["space": $0.space.id] }]]) as? [[String: Any]] {
+                    var waiting: [String: Int] = [:]
+                    for answer in answers {
+                        guard let space = (answer["subject"] as? [String: Any])?["space"] as? String else { continue }
+                        let counts = (answer["hints"] as? [[String: Any]] ?? []).compactMap { $0["count"] as? Int }
+                        waiting[space] = counts.max() ?? 0
+                    }
+                    for index in chats.indices { chats[index].unread = waiting[chats[index].space.id] ?? 0 }
                 }
                 self.chats = chats.sorted { ($0.time ?? .distantPast, $1.title) > ($1.time ?? .distantPast, $0.title) }
                 self.tableView.reloadData()
@@ -292,6 +306,7 @@ final class ChatCell: UITableViewCell {
     private let name = UILabel()
     private let preview = UILabel()
     private let time = UILabel()
+    private let unread = UILabel()
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
@@ -318,7 +333,21 @@ final class ChatCell: UITableViewCell {
         let top = UIStackView(arrangedSubviews: [name, time])
         top.spacing = 8
         top.alignment = .firstBaseline
-        let texts = UIStackView(arrangedSubviews: [top, preview])
+        // How much waits unread: a number in coral at the line's end.
+        unread.font = Theme.font(12, .bold, rounded: true, like: .caption1)
+        unread.textColor = Theme.onColour
+        unread.backgroundColor = Theme.coral
+        unread.textAlignment = .center
+        unread.layer.cornerRadius = 10
+        unread.clipsToBounds = true
+        unread.setContentHuggingPriority(.required, for: .horizontal)
+        unread.setContentCompressionResistancePriority(.required, for: .horizontal)
+        unread.heightAnchor.constraint(equalToConstant: 20).isActive = true
+        unread.widthAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
+        let below = UIStackView(arrangedSubviews: [preview, unread])
+        below.spacing = 8
+        below.alignment = .center
+        let texts = UIStackView(arrangedSubviews: [top, below])
         texts.axis = .vertical
         texts.spacing = 4
         for view in [sign, texts] {
@@ -345,6 +374,10 @@ final class ChatCell: UITableViewCell {
         name.text = chat.title
         preview.text = chat.preview.isEmpty ? (chat.direct ? "Direct chat" : "No messages yet") : chat.preview
         time.text = chat.time.map { Times.brief($0) }
+        time.textColor = chat.unread > 0 ? Theme.coral : Theme.faint
+        unread.isHidden = chat.unread == 0
+        unread.text = chat.unread > 99 ? " 99+ " : " \(chat.unread) "
+        unread.accessibilityLabel = "\(chat.unread) unread"
     }
 }
 

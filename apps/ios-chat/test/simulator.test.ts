@@ -147,11 +147,20 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       build.stderr.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
       const code = await new Promise<number | null>((resolve) => build.on('close', resolve));
       // What failed, and how: the lines that say so, not the whole build.
-      const told = out.split('\n').filter((line) => /error:|failed|XCTAssert|passed|\*\* TEST/i.test(line)).slice(-40).join('\n');
-      console.log(`pictures of the screens: ${shots}\n${told}`);
-      expect(code, told).toBe(0);
+      const said = out.split('\n').filter((line) => /error:|failed|XCTAssert|passed|\*\* TEST/i.test(line)).slice(-40).join('\n');
+      console.log(`pictures of the screens: ${shots}\n${said}`);
+      expect(code, said).toBe(0);
       const texts = (await pc.messages('Familie')).map((m: { text: string }) => m.text);
       expect(texts).toEqual(expect.arrayContaining(['Hallo vom Computer', 'Hallo vom Telefon', 'Antwort vom Computer']));
+      // The reaction and the answer from the phone are with the computer, on the line they were meant for.
+      type Told = { text: string; replyTo?: { text: string }; reactions: Array<{ emoji: string }> };
+      let told: Told[] = [];
+      const there = () => told.some((m) => m.text === 'Antwort vom Computer' && m.reactions.some((r) => r.emoji === '👍')) && told.some((m) => m.text === 'Danke dir' && m.replyTo?.text === 'Antwort vom Computer');
+      for (let i = 0; i < 100 && !there(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        told = (await pc.messages('Familie')) as Told[];
+      }
+      expect(there(), JSON.stringify(told.map((m) => [m.text, m.replyTo?.text, m.reactions]))).toBe(true);
       // The vote from the app's view is with the computer.
       let votes: string[] = [];
       for (let i = 0; views && i < 100 && !votes.includes('pizza'); i++) {
