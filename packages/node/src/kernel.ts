@@ -1192,6 +1192,7 @@ export class Kernel {
       ...(icon ? { icon } : {}),
       ...this.#spacePhoto(space, state),
       ...(state.closed ? { closed: true as const } : {}),
+      ...(this.#arriving(space) ? { arriving: true as const } : {}),
       history: state.history?.value ?? 'all',
       ...(state.managed ? { managed: this.core.managed.managedInfo(space, state.managed) } : {}),
       ...(space.kind !== 'direct' ? { visitors: this.#visitorsInfo(space) } : {}),
@@ -1204,6 +1205,17 @@ export class Kernel {
       ...(state.releasesOf ? { releasesOf: state.releasesOf } : {}),
       ...(space.reader ? { reader: true as const } : {}),
     };
+  }
+
+  /**
+   * Joined by a link (or handed over), and nothing anyone else wrote there can be read here yet: its members, chat and
+   * boards are on their way, from whoever of the space this node reaches first. An app says so instead of showing an
+   * empty place as if it had just begun (13.12.2026: a hundred seconds of "Welcome to #general" over an empty chat).
+   */
+  #arriving(space: StoredSpace): boolean {
+    const me = this.node.identity.author;
+    if (space.kind === 'direct' || space.founder === me || !space.via) return false;
+    return !this.decodedIn(space.id).some((d) => d.event.author !== me);
   }
 
   /** Whether this node may make invite links to a space: as Membership.invite decides it. */

@@ -352,6 +352,8 @@
     "chat.intro.post": "Noch keine Nachrichten. Fang an: nur {who, select, project {Beteiligte} other {Mitglieder}} von {name} können mitlesen.",
     "chat.intro.welcome": "Willkommen in #{channel}",
     "chat.intro.channel": "Hier beginnt #{channel} in {name}. Nur {who, select, project {Beteiligte} other {Mitglieder}} können mitlesen.",
+    "chat.intro.arriving": "Was hier bisher geschrieben wurde, wird geholt …",
+    "chat.intro.arriving.hint": "Du bist {name} gerade beigetreten. Nachrichten und Beiträge kommen, sobald dieses Gerät {who, select, project {jemanden der Beteiligten} other {eines der Mitglieder}} erreicht; meist dauert das wenige Sekunden.",
 
     "button.add": "Hinzufügen",
     "project.the": "dem Projekt",

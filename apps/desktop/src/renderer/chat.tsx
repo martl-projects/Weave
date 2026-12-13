@@ -483,6 +483,12 @@ export function ChatView({ space, channel = 'general', post, meDid, meName, memb
               </>
             ) : post ? (
               <p className="muted">{t('chat.intro.post', { who: space.kind, name: space.name })}</p>
+            ) : space.arriving ? (
+              // Just joined, and nothing of the others is here yet: not the start of the channel, only of its arriving.
+              <div role="status">
+                <h2>{t('chat.intro.arriving')}</h2>
+                <p className="muted">{t('chat.intro.arriving.hint', { name: space.name, who: space.kind })}</p>
+              </div>
             ) : (
               <>
                 <h2>{t('chat.intro.welcome', { channel })}</h2>

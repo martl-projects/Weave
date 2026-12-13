@@ -352,6 +352,8 @@
     "chat.intro.post": "No messages yet. Start the conversation: only {who, select, project {participants} other {members}} of {name} can read it.",
     "chat.intro.welcome": "Welcome to #{channel}",
     "chat.intro.channel": "This is the start of #{channel} in {name}. Only {who, select, project {participants} other {members}} can read it.",
+    "chat.intro.arriving": "Fetching what has been said here…",
+    "chat.intro.arriving.hint": "You just joined {name}. Its messages and posts arrive as soon as this device reaches one of its {who, select, project {participants} other {members}}; that usually takes a few seconds.",
 
     "button.add": "Add",
     "project.the": "the project",

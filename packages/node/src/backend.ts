@@ -234,6 +234,8 @@ export interface SpaceInfo extends SpaceRef {
   epoch: number;
   /** Joined with a link that needs the inviter's OK: asked, not let in yet. */
   waiting?: true;
+  /** Joined by a link, and nothing of anyone else is here yet: what was said and posted before is still on its way. */
+  arriving?: true;
   /** Closed by its owner or maintainers: kept, read-only. */
   closed?: true;
   /** What newcomers get to read: everything (all), the last 30 days (30d), or from their invite on (joining). */
