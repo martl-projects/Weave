@@ -819,7 +819,7 @@ final class MiniAppView: UIView {
                     self.frameView = frame
                     self.shown = release
                 }
-                self.frameView?.show(["weave": "view", "state": info["state"] ?? NSNull(), "actions": info["actions"] ?? [Any](), "widget": ["id": info["id"] ?? "", "title": info["title"] ?? ""], "me": ["did": me ?? ""], "can": WeaveFrameView.can])
+                self.frameView?.show(["weave": "view", "state": info["state"] ?? NSNull(), "actions": info["actions"] ?? [Any](), "widget": ["id": info["id"] ?? "", "title": info["title"] ?? ""], "me": ["did": me ?? ""], "can": WeaveFrameView.can(tilt: info["tilt"] as? Bool == true)])
                 if self.panel.isHidden {
                     self.panel.isHidden = false
                     self.card.isHidden = true

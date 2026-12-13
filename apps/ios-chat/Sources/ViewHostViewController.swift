@@ -124,7 +124,7 @@ final class ViewHostViewController: UIViewController {
             return
         }
         guard info["site"] as? Bool == true, let release = info["view"] as? String else { return say("This mini app has no view to show.") }
-        let message: [String: Any] = ["weave": "view", "state": info["state"] ?? NSNull(), "actions": info["actions"] ?? [Any](), "widget": ["id": info["id"] ?? "", "title": info["title"] ?? ""], "me": ["did": me ?? ""], "can": WeaveFrameView.can]
+        let message: [String: Any] = ["weave": "view", "state": info["state"] ?? NSNull(), "actions": info["actions"] ?? [Any](), "widget": ["id": info["id"] ?? "", "title": info["title"] ?? ""], "me": ["did": me ?? ""], "can": WeaveFrameView.can(tilt: info["tilt"] as? Bool == true)]
         show(release: release, message: message)
     }
 
@@ -133,8 +133,24 @@ final class ViewHostViewController: UIViewController {
         let name = lens["name"] as? String ?? "Its lens"
         if let problem = lens["problem"] as? String { return say("\(name) can't show this board: \(problem)") }
         guard lens["site"] as? Bool == true else { return say("\(name) has no view to show.") }
-        let message: [String: Any] = ["weave": "view", "state": info["state"] ?? NSNull(), "actions": info["actions"] ?? [Any](), "board": info["board"] ?? NSNull(), "me": ["did": me ?? ""], "can": WeaveFrameView.can]
+        let message: [String: Any] = ["weave": "view", "state": info["state"] ?? NSNull(), "actions": info["actions"] ?? [Any](), "board": info["board"] ?? NSNull(), "me": ["did": me ?? ""], "can": WeaveFrameView.can(tilt: lens["tilt"] as? Bool == true)]
         show(release: release, message: message)
+    }
+
+    /// A post the view asked for: its page here, with what is said about it.
+    private func open(post id: String) {
+        Task { @MainActor in
+            do {
+                let post: Post = try await AppDelegate.node.call("post", [id])
+                let spaces: [Space] = try await AppDelegate.node.call("spaces")
+                guard let space = spaces.first(where: { $0.id == self.space }) else { return }
+                self.navigationController?.pushViewController(ChatViewController(space: space, title: post.title, direct: false, post: post), animated: true)
+            } catch {
+                let say = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
+                say.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(say, animated: true)
+            }
+        }
     }
 
     /// The view in its frame (made when its release is first known), with what it sees now.
@@ -151,6 +167,7 @@ final class ViewHostViewController: UIViewController {
                         try await self.act(name, input)
                     }
                     frame.onClose = { [weak self] in self?.navigationController?.popViewController(animated: true) }
+                    frame.onOpen = { [weak self] post in self?.open(post: post) }
                     frame.translatesAutoresizingMaskIntoConstraints = false
                     self.view.addSubview(frame)
                     let safe = self.view.safeAreaLayoutGuide

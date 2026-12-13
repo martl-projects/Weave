@@ -3,17 +3,26 @@
  * (apps/desktop/src/renderer/lens.tsx, whose head lists every message), as far as this app answers it. The view is in
  * a sandboxed frame, served by the node on this phone; only that frame is listened to.
  *
- *   answered here   view, act → acted, loaded, picture, attach, fullscreen (a view here always fills its screen)
- *   refused         locate, save, tickets (each with an error, so a view doesn't wait), tilt (never offered in `can`)
+ *   answered here   view, act → acted, loaded, picture, attach, fullscreen (a view here always fills its screen),
+ *                   open (a post), save (the phone's own sheet offers the file), tilt (where the app says the view's
+ *                   manifest asks for it: `can` names it then)
+ *   refused         locate, tickets (each with an error, so a view doesn't wait)
  *
  *   from the app    weaveFrame.view(message)             what the view sees, whenever it changes
  *                   weaveFrame.answer(id, result, error) to something asked
+ *                   weaveFrame.tilt(x, y)                how the phone is held, while the view asked
  *   to the app      {ask: id, what: 'act', name, input} | {ask: id, what: 'blob', ref} | {ask: id, what: 'attach', type, data}
+ *                   {ask: id, what: 'save', name, type, data}
+ *                   {open: post}                         the view asked to open a post
+ *                   {tilt: on}                           the view wants to hear how the phone is held (or no longer)
  *                   {close: true}                        the view asked to leave the full screen
  */
 const ATTACH = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const ATTACH_BYTES = 2 * 1024 * 1024;
 const ATTACH_COUNT = 60;
+const SAVE = ['application/pdf', 'image/png', 'image/jpeg', 'text/plain', 'text/csv'];
+// Less than a computer takes (LENS_FILES.saveBytes): the file crosses to the app as text.
+const SAVE_BYTES = 16 * 1024 * 1024;
 
 const frame = document.querySelector('iframe');
 const app = (message) => window.webkit.messageHandlers.frame.postMessage(JSON.stringify(message));
@@ -41,6 +50,10 @@ window.weaveFrame = {
   view(message) {
     view = message;
     send(view);
+  },
+  tilt(x, y) {
+    // Only what the view message offered: a view whose manifest doesn't say "tilt" hears nothing.
+    if (view?.can?.includes('tilt')) send({ weave: 'tilt', x, y });
   },
   answer(id, result, error) {
     const call = waiting.get(id);
@@ -93,10 +106,23 @@ window.addEventListener('message', (event) => {
       );
       return;
     }
+    case 'open':
+      if (typeof m.post === 'string') app({ open: m.post });
+      return;
+    case 'tilt':
+      if (view?.can?.includes('tilt')) app({ tilt: m.on !== false });
+      return;
+    case 'save': {
+      const fits = m.data instanceof ArrayBuffer && m.data.byteLength > 0 && m.data.byteLength <= SAVE_BYTES && SAVE.includes(m.type);
+      if (!fits) return send({ weave: 'saved', id: m.id, error: 'only a PDF, a picture or text, up to 16 MB' });
+      ask('save', { name: typeof m.name === 'string' ? m.name : '', type: m.type, data: toBase64(new Uint8Array(m.data)) }).then(
+        () => send({ weave: 'saved', id: m.id }),
+        (e) => send({ weave: 'saved', id: m.id, error: e.message }),
+      );
+      return;
+    }
     case 'locate':
       return not('location');
-    case 'save':
-      return not('saved');
     case 'tickets':
       return not('tickets');
   }
