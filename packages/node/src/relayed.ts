@@ -1,5 +1,3 @@
-import RelayedDHT from '@hyperswarm/dht-relay';
-import RelayStream from '@hyperswarm/dht-relay/ws';
 import type HyperDHT from 'hyperdht';
 import { patient } from './patient.ts';
 
@@ -22,6 +20,10 @@ export function relayAddress(storage: string): string {
 
 /** A DHT for a swarm, through the relay at `storage`. `closed` says when the line to the relay ended. */
 export async function relayedDht(storage: string, closed: () => void): Promise<HyperDHT> {
+  // Loaded when a relay is asked for, never with this file: the library builds on Node's events and streams, which a
+  // browser hasn't, and Weave Web loads this package whole. Imported at the top, it kept the page from starting at all
+  // ("Class extends value #<Object> is not a constructor or null", web-88).
+  const [{ default: RelayedDHT }, { default: RelayStream }] = await Promise.all([import('@hyperswarm/dht-relay'), import('@hyperswarm/dht-relay/ws')]);
   const socket = new WebSocket(relayAddress(storage));
   const stream = new RelayStream(true, socket as never);
   const dht = new RelayedDHT(stream, { custodial: false });
