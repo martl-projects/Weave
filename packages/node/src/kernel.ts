@@ -1431,14 +1431,26 @@ export class Kernel {
     return chats;
   }
 
-  /** All posts in a project's boards or a community, and its boards. */
-  spacePosts(space: StoredSpace): { posts: PostInfo[]; boards: Board[] } {
+  /**
+   * A space's boards alone, without its posts: for whoever only asks what boards there are (a round of duties over
+   * every place). Making every post of every place for that took a phone over a minute (martl's iPhone, 14.12.2026).
+   */
+  spaceBoards(space: StoredSpace): Board[] {
     const entries = this.entries(space);
     const state = this.state(space);
     const access = space.kind === 'project' ? this.access(space, state, entries) : undefined;
     const me = this.node.identity.author;
     // Boards we may not read stay out of sight altogether.
-    const boards = boardsOf(space.kind, entries, state.maintainers).filter((b) => !access?.rules.get(b.name)?.read || !state.members.has(me) || mayUse('read', b.name, me, state, access));
+    return boardsOf(space.kind, entries, state.maintainers).filter((b) => !access?.rules.get(b.name)?.read || !state.members.has(me) || mayUse('read', b.name, me, state, access));
+  }
+
+  /** All posts in a project's boards or a community, and its boards. */
+  spacePosts(space: StoredSpace): { posts: PostInfo[]; boards: Board[] } {
+    const entries = this.entries(space);
+    const state = this.state(space);
+    const access = space.kind === 'project' ? this.access(space, state, entries) : undefined;
+    const boards = this.spaceBoards(space);
+    const me = this.node.identity.author;
     const known = new Set(boards.map((b) => b.name));
     const pinned = new Set(boards.flatMap((b) => b.pinned));
     const issues = new Map(space.kind === 'project' ? issuesOf(entries).map((i) => [i.id, i]) : []);

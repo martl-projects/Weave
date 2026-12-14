@@ -198,6 +198,10 @@ export class Channels {
     let changed = 0;
     for (const space of [...this.core.spaces.values()]) {
       if (space.reader || space.kind === 'direct' || this.#kernel.directs.has(space.id)) continue;
+      // One place, then whatever else waits: a phone's engine takes over a minute for the places of a large account
+      // (martl's iPhone, 14.12.2026: 81 s, in which the node answered nothing and the app's lists stayed empty).
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (!this.core.spaces.has(space.id)) continue;
       const state = this.#kernel.state(space);
       if (!state.members.has(this.#me)) continue;
       // A channel of ours: its project's releases in it.
@@ -206,7 +210,7 @@ export class Channels {
         if (project && !project.reader) changed += await this.restate(project, space);
         continue;
       }
-      for (const board of this.#kernel.spacePosts(space).boards) {
+      for (const board of this.#kernel.spaceBoards(space)) {
         const lens = board.lens;
         if (!lens?.channel) continue;
         const project = this.core.spaces.get(lens.origin.project);
