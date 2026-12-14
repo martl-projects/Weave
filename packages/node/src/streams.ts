@@ -184,7 +184,7 @@ export class LiveStreams {
     const preview = await serveViewer(source);
     stream.key = source.address;
     stream.verify = (keys.verifying.export({ format: 'jwk' }) as { x: string }).x;
-    const camera = input.camera ? cameraInput(input.camera, input.microphone) : undefined;
+    const camera = input.camera ? await cameraInput(input.camera, input.microphone) : undefined;
     let end: () => void;
     if (input.synthetic) end = synthetic(source, { bitrateKbps: input.bitrateKbps ?? 300 });
     else {

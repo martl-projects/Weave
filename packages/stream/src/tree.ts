@@ -52,6 +52,9 @@ interface Placed {
 
 type Hello = ({ type: 'child'; id: string } | { type: 'join'; id: string; address: string; fanout: number } | { type: 'lost'; id: string }) & { proof?: unknown };
 
+/** At most this many chunks since a keyframe are kept (10 s): if keyframes stop coming, a newcomer isn't sent the whole stream. */
+export const MAX_SINCE_KEY = 50;
+
 /** What a node keeps to start a newcomer: the init segment and everything since the last keyframe. */
 class StartCache {
   init?: Buffer;
@@ -61,7 +64,8 @@ class StartCache {
       this.init = bytes;
       this.sinceKey = [];
     } else if (flags & KEYFRAME) this.sinceKey = [bytes];
-    else if (this.sinceKey.length) this.sinceKey.push(bytes);
+    else if (this.sinceKey.length && this.sinceKey.length < MAX_SINCE_KEY) this.sinceKey.push(bytes);
+    else if (this.sinceKey.length) this.sinceKey = [];
   }
   frames(): Buffer[] {
     return [...(this.init ? [this.init] : []), ...this.sinceKey].map((b) => frame(CHUNK, b));

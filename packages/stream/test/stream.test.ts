@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { checkChunk, INIT, KEYFRAME, openChunk, sealChunk, streamKeys, type Chunk } from '../src/chunk.ts';
+import { bestMode } from '../src/capture.ts';
 import { StreamNode, StreamSource } from '../src/tree.ts';
 import { DhtTransport } from '../src/transport.ts';
 import HyperDHT from 'hyperdht';
@@ -107,4 +108,19 @@ describe('over Weave\'s network', () => {
     await Promise.all(dhts.map((d) => d.destroy({ force: true })));
     await testnet.destroy();
   }, 30_000);
+});
+
+describe('a camera', () => {
+  it('opens in a fluent mode, not its slow default', () => {
+    // This one's raw 720p is 10 frames a second; compressed it gives 30.
+    const modes = [
+      { pixelFormat: 'yuyv422', width: 1280, height: 720, fps: 10 },
+      { pixelFormat: 'yuyv422', width: 640, height: 480, fps: 30 },
+      { pixelFormat: 'yuyv422', width: 1920, height: 1080, fps: 5 },
+      { vcodec: 'mjpeg', width: 1280, height: 720, fps: 30 },
+      { vcodec: 'mjpeg', width: 1920, height: 1080, fps: 30 },
+    ];
+    expect(bestMode(modes)).toEqual({ vcodec: 'mjpeg', width: 1280, height: 720, fps: 30 });
+    expect(bestMode([{ pixelFormat: 'yuyv422', width: 1920, height: 1080, fps: 5 }])).toBeUndefined();
+  });
 });

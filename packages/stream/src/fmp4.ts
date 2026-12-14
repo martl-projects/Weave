@@ -19,6 +19,8 @@ export class Fmp4Cutter {
   private moof?: Buffer;
   private sentInit = false;
   private defaultFlags = 0;
+  /** The picture's track: only its first sample says whether a fragment starts at a keyframe. */
+  private videoTrack?: number;
 
   /** Feed bytes as they come; returns the pieces they complete. */
   push(data: Uint8Array): Piece[] {
@@ -42,13 +44,14 @@ export class Fmp4Cutter {
         this.init.push(Buffer.from(box));
         if (t === 'moov') {
           this.defaultFlags = trexFlags(box);
+          this.videoTrack = videoTrackOf(box);
           out.push({ init: true, keyframe: false, bytes: Buffer.concat(this.init) });
           this.sentInit = true;
         }
       } else if (t === 'moof') {
         this.moof = Buffer.from(box);
       } else if (t === 'mdat' && this.moof && this.sentInit) {
-        out.push({ init: false, keyframe: firstIsSync(this.moof, this.defaultFlags), bytes: Buffer.concat([this.moof, box]) });
+        out.push({ init: false, keyframe: firstIsSync(this.moof, this.defaultFlags, this.videoTrack), bytes: Buffer.concat([this.moof, box]) });
         this.moof = undefined;
       }
     }
@@ -76,15 +79,31 @@ function trexFlags(moov: Buffer): number {
   return 0;
 }
 
+/** The track id of the moov's video track (its handler is "vide"). */
+function videoTrackOf(moov: Buffer): number | undefined {
+  for (const trak of children(moov, 8, moov.length)) {
+    if (trak.t !== 'trak') continue;
+    let id: number | undefined;
+    let video = false;
+    for (const c of children(moov, trak.at + 8, trak.end)) {
+      if (c.t === 'tkhd') id = moov.readUInt32BE(c.at + (moov[c.at + 8] === 1 ? 28 : 20));
+      if (c.t === 'mdia') for (const d of children(moov, c.at + 8, c.end)) if (d.t === 'hdlr' && moov.toString('latin1', d.at + 16, d.at + 20) === 'vide') video = true;
+    }
+    if (video) return id;
+  }
+  return undefined;
+}
+
 const NON_SYNC = 0x00010000;
 
-/** Whether the fragment's first video sample is a sync sample (a keyframe). */
-function firstIsSync(moof: Buffer, fallback: number): boolean {
+/** Whether the fragment's first video sample is a sync sample (a keyframe); a fragment without picture isn't one. */
+function firstIsSync(moof: Buffer, fallback: number, videoTrack?: number): boolean {
   for (const traf of children(moof, 8, moof.length)) {
     if (traf.t !== 'traf') continue;
     let flags = fallback;
     for (const c of children(moof, traf.at + 8, traf.end)) {
       const fullFlags = moof.readUInt32BE(c.at + 8) & 0xffffff;
+      if (c.t === 'tfhd' && videoTrack !== undefined && moof.readUInt32BE(c.at + 12) !== videoTrack) break;
       if (c.t === 'tfhd') {
         let p = c.at + 12 + 4; // track_ID
         if (fullFlags & 0x1) p += 8;

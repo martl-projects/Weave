@@ -44,7 +44,9 @@ export function capture(source: StreamSource, options: CaptureOptions = {}): Chi
       '-g', String(fps), '-keyint_min', String(fps), '-sc_threshold', '0',
       '-b:v', `${kbps}k`, '-maxrate', `${kbps}k`, '-bufsize', `${Math.round(kbps / 4)}k`,
       '-c:a', 'aac', '-b:a', '96k', '-ar', '48000', '-ac', '1',
-      '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof', '-frag_duration', String((options.fragmentMs ?? 200) * 1000),
+      // A fragment every 200 ms, and a new one at every keyframe: a camera's frames don't line up with 200 ms, and a
+      // keyframe inside a fragment is one a viewer joining can't start at.
+      '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof+frag_keyframe', '-frag_duration', String((options.fragmentMs ?? 200) * 1000),
       'pipe:1',
     ],
     { stdio: ['ignore', 'pipe', 'inherit'] },
@@ -91,9 +93,46 @@ export function listMicrophones(): Promise<string[]> {
   );
 }
 
-/** ffmpeg's input arguments for a camera and, if given, a microphone (by the names listCameras and listMicrophones give). */
-export function cameraInput(name: string, microphone?: string): string[] {
-  if (process.platform === 'win32') return ['-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${name}${microphone ? `:audio=${microphone}` : ''}`];
+export interface CameraMode {
+  /** Compressed by the camera (mjpeg), or raw in this pixel format. */
+  vcodec?: string;
+  pixelFormat?: string;
+  width: number;
+  height: number;
+  fps: number;
+}
+
+/**
+ * The mode to open a camera in: up to 720p at 25 frames a second or more, the largest such. A camera's own default is
+ * often its largest raw picture at 5 or 10 frames a second (USB can't carry more), which plays as a slow slideshow.
+ */
+export function bestMode(modes: CameraMode[]): CameraMode | undefined {
+  const fluent = modes.filter((m) => m.fps >= 25 && m.height <= 720);
+  // Larger first; at the same size a raw picture (nothing to unpack) before a compressed one.
+  return fluent.sort((a, b) => b.width * b.height - a.width * a.height || Number(!!a.vcodec) - Number(!!b.vcodec))[0];
+}
+
+/** A DirectShow camera's modes, as ffmpeg lists them. */
+export function cameraModes(name: string): Promise<CameraMode[]> {
+  if (process.platform !== 'win32') return Promise.resolve([]);
+  return new Promise((resolve) =>
+    execFile('ffmpeg', ['-hide_banner', '-f', 'dshow', '-list_options', 'true', '-i', `video=${name}`], { timeout: 10_000, windowsHide: true }, (_error, stdout, stderr) => {
+      const modes: CameraMode[] = [];
+      for (const m of `${stdout}${stderr}`.matchAll(/(vcodec|pixel_format)=(\S+)\s+min s=(\d+)x(\d+) fps=([\d.]+)\s+max s=(\d+)x(\d+) fps=([\d.]+)/g)) {
+        modes.push({ ...(m[1] === 'vcodec' ? { vcodec: m[2]! } : { pixelFormat: m[2]! }), width: Number(m[6]), height: Number(m[7]), fps: Number(m[8]) });
+      }
+      resolve(modes);
+    }),
+  );
+}
+
+/** ffmpeg's input arguments for a camera (in its best mode) and, if given, a microphone (by the names listCameras and listMicrophones give). */
+export async function cameraInput(name: string, microphone?: string): Promise<string[]> {
+  if (process.platform === 'win32') {
+    const mode = bestMode(await cameraModes(name));
+    const asked = mode ? [...(mode.vcodec ? ['-vcodec', mode.vcodec] : ['-pixel_format', mode.pixelFormat!]), '-video_size', `${mode.width}x${mode.height}`, '-framerate', String(mode.fps)] : [];
+    return ['-f', 'dshow', '-rtbufsize', '128M', ...asked, '-i', `video=${name}${microphone ? `:audio=${microphone}` : ''}`];
+  }
   if (process.platform === 'darwin') return ['-f', 'avfoundation', '-framerate', '30', '-i', `${name}:${microphone ?? 'none'}`];
   return ['-f', 'v4l2', '-i', name, ...(microphone ? ['-f', 'pulse', '-i', 'default'] : [])];
 }

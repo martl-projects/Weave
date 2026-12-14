@@ -2,7 +2,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { CODEC } from './capture.ts';
 import { INIT, KEYFRAME, type Chunk } from './chunk.ts';
-import type { StreamNode } from './tree.ts';
+import { MAX_SINCE_KEY, type StreamNode } from './tree.ts';
 
 /*
  * A watching node shows its stream to the browser on this computer: the page
@@ -23,7 +23,8 @@ export function serveViewer(node: StreamNode, port = 0): Promise<Server> {
     const bytes = Buffer.concat([head, chunk.payload]);
     if (chunk.flags & INIT) [init, sinceKey] = [bytes, []];
     else if (chunk.flags & KEYFRAME) sinceKey = [bytes];
-    else if (sinceKey.length) sinceKey.push(bytes);
+    else if (sinceKey.length && sinceKey.length < MAX_SINCE_KEY) sinceKey.push(bytes);
+    else sinceKey = [];
     for (const w of watchers) w.write(bytes);
   });
   const server = createServer((req, res) => {
