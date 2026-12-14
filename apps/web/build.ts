@@ -159,29 +159,35 @@ export const connectSrc = (storage: string): string => (storage ? `'self' ${stor
  * services/<name>/. shipped-web.json is the list the node finds at home. The node checks a shipped component's digest
  * by reading its file, and these aren't in the home, so the list names the small file that stands in for each (`web:<name>`).
  */
-export async function buildServices(dist: string): Promise<string[]> {
+/**
+ * `app`: for a phone's app, not a page. Its web view suspends nothing (no JSPI), and its services' requests wait
+ * instead and go out through the app (src/waitinghttp.ts): a verifier is transpiled plainly, and keeps its one-click
+ * proof, which the app's own network reaches.
+ */
+export async function buildServices(dist: string, app = false): Promise<string[]> {
   const list = existsSync(join(SHIPPED, 'shipped.json')) ? (JSON.parse(readFileSync(join(SHIPPED, 'shipped.json'), 'utf8')) as Record<string, { component: string; digest: string }>) : {};
   const web: typeof list = {};
   for (const name of [...SERVICES, ...VERIFIERS].filter((n) => list[n])) {
     const dir = join(dist, 'services', name);
     const marker = join(dir, '.component');
-    if (!existsSync(marker) || readFileSync(marker, 'utf8') !== list[name].digest) {
+    const made = `${list[name].digest}${app ? ':waiting' : ''}`;
+    if (!existsSync(marker) || readFileSync(marker, 'utf8') !== made) {
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true });
       const { transpile } = await import('@bytecodealliance/jco-transpile');
       // asyncWasiImports, given at all, adds jco's list of WASI's waiting calls (poll, blocking reads and writes).
-      const jspi = VERIFIERS.includes(name) ? { asyncMode: 'jspi' as const, asyncWasiImports: [], asyncExports: ['verify', 'prove'] } : {};
+      const jspi = VERIFIERS.includes(name) && !app ? { asyncMode: 'jspi' as const, asyncWasiImports: [], asyncExports: ['verify', 'prove'] } : {};
       const { files } = await transpile(join(SHIPPED, list[name].component), { name: 'component', instantiation: { tag: 'async' }, emitTypescriptDeclarations: false, ...jspi });
       for (const [file, content] of Object.entries(files)) {
         mkdirSync(dirname(join(dir, file)), { recursive: true });
         writeFileSync(join(dir, file), content);
       }
-      writeFileSync(marker, list[name].digest);
+      writeFileSync(marker, made);
     }
     web[name] = { ...list[name], digest: `sha256:${createHash('sha256').update(`web:${name}`).digest('hex')}` };
     // A proof made with a sign-in with a code asks github.com, which doesn't answer pages: here a proof is made by hand.
     const verifier = (web[name] as { manifest?: { verifier?: { prove?: unknown } } }).manifest?.verifier;
-    if (verifier) delete verifier.prove;
+    if (verifier && !app) delete verifier.prove;
   }
   writeFileSync(join(dist, 'shipped-web.json'), JSON.stringify(web));
   return Object.keys(web);

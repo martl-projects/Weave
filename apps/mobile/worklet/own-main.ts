@@ -70,7 +70,10 @@ ipc.on('data', (chunk) => {
     if (!line.trim()) continue;
     try {
       const message = JSON.parse(line) as { op?: string };
-      if (message.op === 'call' || message.op === 'service') void last.then(() => own.handle(message));
+      // Answers to what the node itself waits for (a request it handed to the app, a component's call to its host)
+      // are taken at once: behind a question that waits for exactly that answer they would never come.
+      if (message.op === 'netAnswer' || message.op === 'serviceHost') void own.handle(message);
+      else if (message.op === 'call' || message.op === 'service') void last.then(() => own.handle(message));
       else last = last.then(() => own.handle(message));
     } catch {
       send({ fatal: 'a message the worker could not read' });

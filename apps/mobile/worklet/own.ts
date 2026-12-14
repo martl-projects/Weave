@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { errorToWire } from '@weave/core';
 import { filePushHost, keepReconciling, linkToken, loadConfig, openLink, PHONE_METHODS, readBrowserLink, resolveHome, saveConfig, useDeviceKey, WEAVE_WEB, WeaveNode, type BrowserHandover } from '@weave/node';
 import { webMethods } from '../../web/src/methods.ts';
-import { componentBytes, serviceSaid, useShipped } from './host/runtime.ts';
+import { componentBytes, serviceHost, serviceSaid, useShipped } from './host/runtime.ts';
 import { serveLensRequest, type LensFile } from './lens-http.ts';
 import type { Listener, Pipe } from './phone.ts';
 /** What Weave ships with for newcomers (martl's contact, through martl's front door). */
@@ -102,6 +102,49 @@ export interface OwnDeps {
 
 export class Own {
   #deps: OwnDeps;
+  /** The app sends the node's own requests to a platform itself, over the phone's network (it said so at the start). */
+  #appNet = false;
+  #asked = new Map<number, { resolve(answer: Response): void; reject(error: Error): void }>();
+  #nextAsked = 1;
+
+  /**
+   * A request of the node's own, sent by the app: this worker's own HTTPS reached github.com on one network and timed
+   * out on another (martl's iPhone on a mobile network, 14.12.2026), and the phone's own gets through wherever the
+   * phone does. Answered with as much of a Response as the node reads (ok, status, headers.get, json, text).
+   */
+  #viaApp(input: unknown, init?: { method?: string; headers?: unknown; body?: unknown }): Promise<Response> {
+    const url = typeof input === 'string' ? input : ((input as { url?: string }).url ?? String(input));
+    const given = init?.headers;
+    const headers: Array<[string, string]> = !given ? [] : Array.isArray(given) ? (given as Array<[string, string]>) : typeof (given as { entries?: unknown }).entries === 'function' ? [...(given as { entries(): Iterable<[string, string]> }).entries()] : Object.entries(given as Record<string, string>);
+    const body = init?.body;
+    const sent = body === undefined || body === null ? undefined : body instanceof Uint8Array ? Buffer.from(body) : Buffer.from(String(body));
+    // A form's fields say what they are, as fetch would for them.
+    if (body instanceof URLSearchParams && !headers.some(([name]) => name.toLowerCase() === 'content-type')) headers.push(['content-type', 'application/x-www-form-urlencoded;charset=UTF-8']);
+    return new Promise((resolve, reject) => {
+      const nid = this.#nextAsked++;
+      this.#asked.set(nid, { resolve, reject });
+      this.#deps.send({ net: { nid, method: (init?.method ?? 'GET').toUpperCase(), url, headers, ...(sent?.length ? { body: sent.toString('base64') } : {}) } });
+    });
+  }
+
+  /** From the app: how a request of the node's went. */
+  #answered(message: Record<string, unknown>): void {
+    const asked = this.#asked.get(Number(message.nid));
+    if (!asked) return;
+    this.#asked.delete(Number(message.nid));
+    if (typeof message.error === 'string') return asked.reject(new Error(message.error));
+    const status = Number(message.status);
+    const bytes = Buffer.from(String(message.body ?? ''), 'base64');
+    const fields = new Map(((message.headers as Array<[string, string]>) ?? []).map(([name, value]) => [name.toLowerCase(), value]));
+    asked.resolve({
+      ok: status >= 200 && status < 300,
+      status,
+      headers: { get: (name: string) => fields.get(name.toLowerCase()) ?? null },
+      text: async () => bytes.toString('utf8'),
+      json: async () => JSON.parse(bytes.toString('utf8')) as unknown,
+      arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+    } as unknown as Response);
+  }
   #dir?: string;
   #bootstrap?: Array<{ host: string; port: number }>;
   /** The storage node whose relay the node goes through when it reaches no peer: Weave Web's, or a check's own. */
@@ -151,6 +194,30 @@ export class Own {
   #adopt(node: WeaveNode): void {
     this.#node = node;
     if (this.#shipped) node.wasmSetup.shippedDir = this.#shipped;
+    // The node's own requests to a platform (a sign-in with a code): each with an end, and said when it fails. One
+    // that never came back left a sign-in waiting for good, with nothing said (martl's iPhone, 14.12.2026).
+    node.oauthSetup.fetch = async (input, init) => {
+      const to = (() => {
+        try {
+          return new URL(typeof input === 'string' ? input : ((input as { url?: string }).url ?? String(input))).host;
+        } catch {
+          return 'somewhere';
+        }
+      })();
+      const began = Date.now();
+      try {
+        // A plain timer: not every engine's fetch can be told to stop.
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error('no answer in 45 s')), 45_000)));
+        const going = this.#appNet ? this.#viaApp(input, init as { method?: string; headers?: unknown; body?: unknown }) : fetch(input, init);
+        const answer = await Promise.race([going, late]).finally(() => clearTimeout(timer));
+        console.log(`weave: ${to} answered ${answer.status} after ${Date.now() - began} ms${this.#appNet ? ', through the app' : ''}`);
+        return answer;
+      } catch (error) {
+        console.error(`weave: a request to ${to} failed after ${Date.now() - began} ms: ${(error as Error)?.message ?? String(error)}`);
+        throw new Error(`${to} wasn't reached (${(error as Error)?.message ?? String(error)})`);
+      }
+    };
     // A phone is rarely there and often reaches no computer from a mobile network: with the first link it follows, it
     // has its places held at that link's storage node (packages/node holder.ts).
     if (!node.config.holdAtLinks) {
@@ -200,6 +267,7 @@ export class Own {
     if (op === 'start') {
       this.#dir = join(String(message.dir), 'home');
       this.#bootstrap = message.bootstrap as Array<{ host: string; port: number }> | undefined;
+      this.#appNet = message.appNet === true;
       if (typeof message.shared === 'string' && message.shared) this.#shared = message.shared;
       if (typeof message.relay === 'string' && message.relay) this.#relay = message.relay;
       // A check doesn't wait as long as a phone does before it takes the relay.
@@ -298,6 +366,11 @@ export class Own {
       case 'component':
         // A screen that can't read the app's files (the browser preview) asks for a component's bytes.
         return componentBytes(String(message.key));
+      case 'netAnswer':
+        return void this.#answered(message);
+      case 'serviceHost':
+        // A component's call to its host, from its Worker in the app's page: answered as JSON.
+        return serviceHost(String(message.key), String(message.call));
       case 'service': {
         serviceSaid(message);
         return;

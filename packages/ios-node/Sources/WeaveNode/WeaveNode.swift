@@ -83,7 +83,8 @@ public final class WeaveNode {
         ipc.readable = { [weak self] _ in self?.queue.async { self?.drain() } }
 
         let dir = (home ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("weave")).path
-        var first: [String: Any] = ["op": "start", "dir": dir]
+        // appNet: the node's own requests to a platform come here and go out over the phone's network (sendForNode).
+        var first: [String: Any] = ["op": "start", "dir": dir, "appNet": true]
         // The key of this device that seals the home's key: in the Keychain, never in a backup or on another device.
         if let key = WeaveNode.deviceKey() { first["deviceKey"] = key.base64EncodedString() }
         if let network {
@@ -214,9 +215,47 @@ public final class WeaveNode {
             onLog?(log["level"] as? String ?? "log", log["text"] as? String ?? "")
         } else if let fatal = message["fatal"] as? String {
             onLog?("error", fatal)
+        } else if let net = message["net"] as? [String: Any] {
+            sendForNode(net)
         } else if message["service"] != nil || message["serviceCall"] != nil || message["serviceStop"] != nil {
             DispatchQueue.main.async { self.onComponent?(message) }
         }
+    }
+
+    /// Requests of the node's own (a sign-in with a code at a platform): HTTPS only, nothing kept between them.
+    private static let out: URLSession = {
+        let plain = URLSessionConfiguration.ephemeral
+        plain.httpCookieStorage = nil
+        plain.urlCache = nil
+        plain.httpShouldSetCookies = false
+        plain.timeoutIntervalForRequest = 30
+        return URLSession(configuration: plain)
+    }()
+
+    /// The node asked for a request to go out: sent over the phone's own network, and answered with how it went.
+    private func sendForNode(_ net: [String: Any]) {
+        guard let nid = net["nid"] as? Int else { return }
+        guard let address = (net["url"] as? String).flatMap({ URL(string: $0) }), address.scheme == "https", let method = net["method"] as? String else {
+            return send(["op": "netAnswer", "nid": nid, "error": "only HTTPS"])
+        }
+        var request = URLRequest(url: address)
+        request.httpMethod = method
+        for pair in net["headers"] as? [[String]] ?? [] where pair.count == 2 { request.addValue(pair[1], forHTTPHeaderField: pair[0]) }
+        if let body = (net["body"] as? String).flatMap({ Data(base64Encoded: $0) }) { request.httpBody = body }
+        let began = Date()
+        onLog?("log", "net: \(method) \(address.host ?? "?") goes out for the node")
+        WeaveNode.out.dataTask(with: request) { [weak self] data, response, error in
+            guard let self else { return }
+            self.onLog?("log", "net: \(address.host ?? "?") \((response as? HTTPURLResponse).map { "answered \($0.statusCode)" } ?? "failed: \(error?.localizedDescription ?? "no answer")") after \(Int(Date().timeIntervalSince(began) * 1000)) ms")
+            guard let http = response as? HTTPURLResponse, let data else {
+                return self.send(["op": "netAnswer", "nid": nid, "error": error?.localizedDescription ?? "no answer"])
+            }
+            let fields = http.allHeaderFields.compactMap { name, value -> [String]? in
+                guard let name = name as? String, let value = value as? String else { return nil }
+                return [name, value]
+            }
+            self.send(["op": "netAnswer", "nid": nid, "status": http.statusCode, "headers": fields, "body": data.base64EncodedString()])
+        }.resume()
     }
 
     // MARK: - The device's key

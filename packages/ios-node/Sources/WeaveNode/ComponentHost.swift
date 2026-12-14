@@ -23,7 +23,17 @@ public final class ComponentHost: NSObject, WKScriptMessageHandler, WKNavigation
 
     public init(node: WeaveNode) {
         let configuration = WKWebViewConfiguration()
-        configuration.setURLSchemeHandler(WebFiles(), forURLScheme: WebFiles.scheme)
+        let files = WebFiles()
+        // A component's call to its host: the node answers it (its runtime knows what this component may ask).
+        files.calls = { [weak node] key, asked in
+            do {
+                guard let node, let answer = try await node.ask("serviceHost", ["key": key, "call": String(data: asked, encoding: .utf8) ?? ""]) as? String else { throw WeaveNode.Failure(message: "the node is gone", name: nil, values: nil) }
+                return Data(answer.utf8)
+            } catch {
+                return (try? JSONSerialization.data(withJSONObject: ["error": error.localizedDescription])) ?? Data(#"{"error":"it failed"}"#.utf8)
+            }
+        }
+        configuration.setURLSchemeHandler(files, forURLScheme: WebFiles.scheme)
         let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 1, height: 1), configuration: configuration)
         web.alpha = 0
         web.isUserInteractionEnabled = false

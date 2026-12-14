@@ -10,14 +10,14 @@
  *   to the app    {op: 'service', key, type: 'ready' | 'failed' | 'done', …}   for the node, as it is
  *                 {log: text}                                            for the app's log
  *
- * The Worker is Weave Web's (service.js, put next to this page by build.ts): it gives a component no network and no
- * host calls. A release's component is a file of the node's: the Worker reads it through this page's own address.
+ * The Worker is Weave Web's (service.js, put next to this page by build.ts). A component that calls its host (a
+ * service, a fetcher, a keyvault) asks at an address of the app's own and waits there: the app asks the node. A release's component is a file of the node's: the Worker reads it through this page's own address.
  */
 const app = (message) => window.webkit.messageHandlers.host.postMessage(JSON.stringify(message));
 const log = (text) => app({ log: String(text).slice(0, 400) });
 const services = new Map();
 
-function start({ key, file, base, net }) {
+function start({ key, file, base, net, calls }) {
   services.get(key)?.worker.terminate();
   const began = Date.now();
   const name = key.slice(0, 16);
@@ -33,8 +33,10 @@ function start({ key, file, base, net }) {
     worker.onerror = (event) => said({ type: 'failed', error: event.message || "its Worker didn't start" });
     worker.onmessage = ({ data }) => data?.event === 'log' && log(`${name}: ${data.text}`);
     services.set(key, { worker, port });
-    if (file) worker.postMessage({ from: new URL('_component?file=' + encodeURIComponent(file), document.baseURI).href, net, port: theirs }, [theirs]);
-    else worker.postMessage({ base: new URL(base, document.baseURI).href, net, port: theirs }, [theirs]);
+    // Where its calls to the host go: an address of the app's own, which asks the node (WebFiles.swift).
+    const at = calls ? new URL('_call?key=' + encodeURIComponent(key), document.baseURI).href : undefined;
+    if (file) worker.postMessage({ from: new URL('_component?file=' + encodeURIComponent(file), document.baseURI).href, net, calls: at, port: theirs }, [theirs]);
+    else worker.postMessage({ base: new URL(base, document.baseURI).href, net, calls: at, port: theirs }, [theirs]);
   } catch (error) {
     said({ type: 'failed', error: String(error?.message ?? error) });
   }

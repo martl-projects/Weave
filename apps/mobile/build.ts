@@ -49,8 +49,8 @@ mkdirSync('dist/web', { recursive: true });
 // node is told which (shipped-web.json, built into it). They come from packages/shipped/dist, built before this.
 let shipped = '{}';
 if (own) {
-  const { buildServices } = (await import('../web/build.ts')) as { buildServices(dist: string): Promise<string[]> };
-  console.log('services in the app:', (await buildServices('dist/web')).join(', ') || 'none (packages/shipped is not built)');
+  const { buildServices } = (await import('../web/build.ts')) as { buildServices(dist: string, app?: boolean): Promise<string[]> };
+  console.log('services in the app:', (await buildServices('dist/web', true)).join(', ') || 'none (packages/shipped is not built)');
   shipped = readFileSync('dist/web/shipped-web.json', 'utf8');
 }
 await Promise.all([

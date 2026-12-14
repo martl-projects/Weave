@@ -114,13 +114,19 @@ public final class WeaveFrameView: UIView, WKScriptMessageHandler {
     /// What the view sees now (its view message): again whenever its state changed.
     public func show(_ view: [String: Any]) {
         latest = view
-        web.call("weaveFrame.view", view)
+        // Before the page around the view is there, nothing hears it: it gets the latest when it says it is ready.
+        if loaded { web.call("weaveFrame.view", view) }
     }
 
     public func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
         // Only the package's page around the view: the view's own frame gets no word in here.
         guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == WebFiles.scheme else { return }
         guard let text = message.body as? String, let said = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any] else { return }
+        if said["ready"] != nil {
+            loaded = true
+            if let latest { web.call("weaveFrame.view", latest) }
+            return
+        }
         if said["close"] != nil {
             onClose?()
             return

@@ -16,6 +16,7 @@
  *                   {open: post}                         the view asked to open a post
  *                   {tilt: on}                           the view wants to hear how the phone is held (or no longer)
  *                   {close: true}                        the view asked to leave the full screen
+ *                   {ready: true}                        this page is there: the app sends the view message (again)
  */
 const ATTACH = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 const ATTACH_BYTES = 2 * 1024 * 1024;
@@ -133,3 +134,5 @@ frame.addEventListener('load', () => {
   full();
 });
 frame.src = new URLSearchParams(location.search).get('src');
+// From here on the app is heard: what it said of the view before this page was there, it says again now.
+app({ ready: true });
