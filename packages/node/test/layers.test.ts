@@ -82,6 +82,7 @@ const MAY_USE_NODE = [
   // Onboarding links' plans on a storage node: files of its own, like the node's invitations.
   'storageplans.ts',
   'storageserver.ts',
+  'streams.ts',
   'untar.ts',
   'update.ts',
   'vault.ts',
