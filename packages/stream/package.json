@@ -1,0 +1,14 @@
+{
+  "name": "@weave/stream",
+  "version": "0.43.0",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "bench": "node src/bench.ts",
+    "demo": "node src/demo.ts"
+  }
+}
