@@ -153,11 +153,14 @@ final class BoardsViewController: UITableViewController {
     private let space: Space
     private var boards: [Board] = []
     private var watching: NSObjectProtocol?
+    /// Opened for itself (a project from the list), not from the place's chat: its chat is offered here.
+    private let chat: Bool
 
-    init(space: Space) {
+    init(space: Space, chat: Bool = false) {
         self.space = space
+        self.chat = chat
         super.init(style: .plain)
-        title = "Boards"
+        title = chat ? space.name : "Boards"
     }
 
     @available(*, unavailable)
@@ -179,6 +182,12 @@ final class BoardsViewController: UITableViewController {
         add.accessibilityLabel = "New board"
         add.tintColor = Theme.ink
         navigationItem.rightBarButtonItem = add
+        if chat {
+            let talk = UIBarButtonItem(image: UIImage(systemName: "bubble.left.and.bubble.right"), style: .plain, target: self, action: #selector(openChat))
+            talk.accessibilityLabel = "Chat"
+            talk.tintColor = Theme.ink
+            navigationItem.rightBarButtonItems = [add, talk]
+        }
         watching = NotificationCenter.default.addObserver(forName: .weaveEvent, object: nil, queue: .main) { [weak self] event in
             guard let self, let scope = event.userInfo?["scope"] as? String, scope.hasSuffix(self.space.id) else { return }
             self.load()
@@ -197,6 +206,10 @@ final class BoardsViewController: UITableViewController {
                 self.tell(error.localizedDescription)
             }
         }
+    }
+
+    @objc private func openChat() {
+        navigationController?.pushViewController(ChatViewController(space: space, title: space.name, direct: false), animated: true)
     }
 
     private static func empty(_ name: String) -> UIView {

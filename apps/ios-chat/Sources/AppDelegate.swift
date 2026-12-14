@@ -16,7 +16,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         let node = AppDelegate.node
         // What the node says of itself, where a phone's log is read.
-        node.onLog = { level, text in NSLog("weave node [%@] %@", level, text) }
+        Log.begin()
+        node.onLog = { level, text in Log.say("node [\(level)] \(text)") }
         let window = UIWindow(frame: UIScreen.main.bounds)
         Theme.apply(to: window)
         window.rootViewController = UINavigationController(rootViewController: OpeningViewController())
@@ -51,8 +52,15 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         window?.rootViewController = UINavigationController(rootViewController: root)
     }
 
-    func applicationDidEnterBackground(_ application: UIApplication) { AppDelegate.node.suspend() }
-    func applicationWillEnterForeground(_ application: UIApplication) { AppDelegate.node.resume() }
+    func applicationDidEnterBackground(_ application: UIApplication) {
+        Log.say("chat: to the background")
+        AppDelegate.node.suspend()
+    }
+
+    func applicationWillEnterForeground(_ application: UIApplication) {
+        Log.say("chat: to the front again")
+        AppDelegate.node.resume()
+    }
 }
 
 /// While the account opens (a big one takes a few seconds).
@@ -66,5 +74,37 @@ final class OpeningViewController: UIViewController {
         spinner.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(spinner)
         NSLayoutConstraint.activate([spinner.centerXAnchor.constraint(equalTo: view.centerXAnchor), spinner.centerYAnchor.constraint(equalTo: view.centerYAnchor)])
+    }
+}
+
+/// What the app and its node say, to the system's log and to a file of the app's own (Library/Caches/weave-chat.log):
+/// a phone's console ends when the app leaves the screen, and what happens after is what one wants to read.
+enum Log {
+    private static let file = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("weave-chat.log")
+    private static let queue = DispatchQueue(label: "app.weave.chat.log")
+    private static let stamp: DateFormatter = {
+        let format = DateFormatter()
+        format.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return format
+    }()
+
+    /// A new run: the file starts again once it is large.
+    static func begin() {
+        queue.async {
+            let size = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.intValue ?? 0
+            if size > 512 * 1024 || size == 0 { FileManager.default.createFile(atPath: file.path, contents: nil) }
+        }
+        say("chat: started")
+    }
+
+    static func say(_ text: String) {
+        NSLog("weave %@", text)
+        let line = "\(stamp.string(from: Date())) \(text)\n"
+        queue.async {
+            guard let out = try? FileHandle(forWritingTo: file) else { return }
+            defer { try? out.close() }
+            _ = try? out.seekToEnd()
+            try? out.write(contentsOf: Data(line.utf8))
+        }
     }
 }

@@ -124,6 +124,12 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
             // And one of the group's own.
             await pc.addSticker({ space: 'Familie', name: 'rot', image: await pc.putBlob({ data: PICTURE, type: 'image/png' }) });
             await pc.say({ space: 'Familie', text: 'Unser eigener :rot: Sticker' });
+            // A large file, which the phone brings in pieces when its line is tapped: 5 MB that are no text (the
+            // phone's preview of that much text is more than a test can look through).
+            const megabyte = Buffer.alloc(1024 * 1024, 7).toString('base64');
+            const large = await pc.fileBegin({ size: 5 * 1024 * 1024, type: 'application/octet-stream' });
+            for (let i = 0; i < 5; i++) await pc.fileAppend({ id: large.id, data: megabyte });
+            await pc.say({ space: 'Familie', text: 'Die Notizen', file: await pc.fileEnd({ id: large.id, name: 'notizen.bin' }) });
           });
         });
       }, 300);

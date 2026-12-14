@@ -1,4 +1,5 @@
 import PhotosUI
+import QuickLook
 import UIKit
 import WeaveNode
 
@@ -13,7 +14,10 @@ import WeaveNode
 ///
 /// A post's chat is the same stream under the post itself (its picture, its text, the person's vote): what is talked
 /// about stands on top, the talk runs below.
-final class ChatViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextViewDelegate, PHPickerViewControllerDelegate {
+final class ChatViewController: UIViewController, UITableViewDataSource, UITableViewDelegate, UITextViewDelegate, PHPickerViewControllerDelegate, QLPreviewControllerDataSource {
+    /// The file that is shown just now (QuickLook asks for it).
+    private var shown: URL?
+
     /// What the table shows: when (where a day begins or a while went by), or a message's line.
     private enum Row {
         case mark(String)
@@ -608,9 +612,38 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let cell = tableView.dequeueReusableCell(withIdentifier: "message", for: indexPath) as! StreamCell
             cell.show(message, group: group, mini: minis[message.id])
             cell.onPicture = { [weak self] image in self?.present(PictureViewController(image), animated: true) }
+            cell.onFile = { [weak self] file in self?.tapped(file) }
             return cell
         }
     }
+
+    /// A file's line was tapped: one that is here opens, one on its way stops, any other is brought and then opens
+    /// (if the person is still in this chat, with nothing else in front).
+    private func tapped(_ file: Message.Attachment) {
+        switch ChatFiles.shared.state(of: file) {
+        case .here(let url):
+            open(url)
+        case .coming:
+            ChatFiles.shared.stop(file)
+        case .away, .failed:
+            ChatFiles.shared.bring(file) { [weak self] url in
+                guard let self, self.view.window != nil, self.presentedViewController == nil else { return }
+                self.open(url)
+            }
+        }
+    }
+
+    /// The file as iOS shows it (a video plays, a PDF reads), with its own way to share and save.
+    private func open(_ url: URL) {
+        shown = url
+        let preview = QLPreviewController()
+        preview.dataSource = self
+        present(preview, animated: true)
+    }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { shown == nil ? 0 : 1 }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem { (shown ?? URL(fileURLWithPath: "/")) as NSURL }
 }
 
 /// When, between lines of the stream: small, in the middle.
@@ -848,7 +881,11 @@ final class MiniAppView: UIView {
 final class StreamCell: UITableViewCell {
     /// Its picture was tapped: shown large.
     var onPicture: ((UIImage) -> Void)?
+    /// Its file was tapped: brought, stopped or opened.
+    var onFile: ((Message.Attachment) -> Void)?
 
+    /// A file that isn't a picture: its name and size, and how far it has come.
+    private let fileRow = UIButton(type: .system)
     private let face = AvatarView()
     private let line = UILabel()
     private let sticker = UIImageView()
@@ -880,8 +917,11 @@ final class StreamCell: UITableViewCell {
         picture.isUserInteractionEnabled = true
         picture.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(pictureTapped)))
 
+        fileRow.addTarget(self, action: #selector(fileTapped), for: .touchUpInside)
+        NotificationCenter.default.addObserver(self, selector: #selector(fileChanged(_:)), name: ChatFiles.changed, object: nil)
+
         sticker.contentMode = .scaleAspectFit
-        let column = UIStackView(arrangedSubviews: [line, sticker, picture, card])
+        let column = UIStackView(arrangedSubviews: [line, fileRow, sticker, picture, card])
         column.axis = .vertical
         column.alignment = .leading
         column.spacing = 8
@@ -911,6 +951,61 @@ final class StreamCell: UITableViewCell {
 
     @objc private func pictureTapped() {
         if let image = picture.image { onPicture?(image) }
+    }
+
+    /// The file this line offers: any that isn't shown as a picture.
+    private var offered: Message.Attachment? {
+        guard let file = current?.file, !(file.type.hasPrefix("image/") && file.ref.hasPrefix("wblob:")) else { return nil }
+        return file
+    }
+
+    @objc private func fileTapped() {
+        if let file = offered { onFile?(file) }
+    }
+
+    @objc private func fileChanged(_ note: Notification) {
+        if let file = offered, note.object as? String == file.ref { showFile() }
+    }
+
+    /// The file's row as it stands: to bring, on its way (a tap stops it), here to open, or what went wrong.
+    private func showFile() {
+        guard let file = offered else {
+            fileRow.isHidden = true
+            return
+        }
+        let size = ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)
+        var symbol = "arrow.down.circle"
+        var about = size
+        var state = "to bring"
+        switch ChatFiles.shared.state(of: file) {
+        case .away:
+            break
+        case .coming(let done):
+            symbol = "stop.circle"
+            about = "\(Int(done * 100)) % of \(size)"
+            state = "coming"
+        case .here:
+            symbol = file.type.hasPrefix("video/") ? "play.circle" : "doc"
+            about = "\(size) · Open"
+            state = "here"
+        case .failed(let why):
+            symbol = "arrow.clockwise.circle"
+            about = "\(why) · Try again"
+            state = "failed"
+        }
+        var look = UIButton.Configuration.gray()
+        look.image = UIImage(systemName: symbol)
+        look.imagePadding = 10
+        look.title = file.name
+        look.subtitle = about
+        look.titleLineBreakMode = .byTruncatingMiddle
+        look.cornerStyle = .large
+        look.baseForegroundColor = Theme.ink
+        look.contentInsets = NSDirectionalEdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 14)
+        fileRow.configuration = look
+        fileRow.isHidden = false
+        fileRow.accessibilityLabel = "File \(file.name)"
+        fileRow.accessibilityValue = state
     }
 
     func show(_ message: Message, group: [String: String], mini: MiniAppView? = nil) {
@@ -962,7 +1057,8 @@ final class StreamCell: UITableViewCell {
                 }
             }
             if let file = message.file {
-                if file.type.hasPrefix("image/"), file.ref.hasPrefix("wblob:") { image = file.ref } else { add((message.text.isEmpty ? "" : "  ") + "\(file.name) · \(ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file))", body, Theme.soft) }
+                // A picture shows under the line; any other file has a row of its own to tap (showFile).
+                if file.type.hasPrefix("image/"), file.ref.hasPrefix("wblob:") { image = file.ref }
             }
             // Reactions at the line's end, the person's own in coral.
             for reaction in message.reactions ?? [] {
@@ -974,6 +1070,7 @@ final class StreamCell: UITableViewCell {
             line.attributedText = said
         }
         line.isHidden = message.widget != nil
+        showFile()
         card.isHidden = message.widget == nil
         cardWidth.isActive = message.widget != nil
 

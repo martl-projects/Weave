@@ -31,6 +31,16 @@ final class ChatUITests: XCTestCase {
         let group = app.staticTexts["Familie"]
         XCTAssertTrue(group.waitForExistence(timeout: 120), "the group didn't come: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
         shot("2-chats")
+        // The account's projects beside its chats: one opens at its boards, with its chat a tap away.
+        app.buttons["Projects"].tap()
+        let project = app.staticTexts["Spiele"]
+        XCTAssertTrue(project.waitForExistence(timeout: 30), "the project didn't come: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        shot("2a-projects")
+        project.tap()
+        XCTAssertTrue(app.buttons["Chat"].waitForExistence(timeout: 20), "the project's boards didn't open")
+        shot("2b-project-boards")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        app.buttons["Chats"].tap()
         group.tap()
 
         // What the computer said before the link.
@@ -47,8 +57,30 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(line("Antwort vom Computer").waitForExistence(timeout: 240), "the computer's answer didn't come")
         XCTAssertTrue(line("Ein Foto").waitForExistence(timeout: 60), "the computer's picture message didn't come")
         XCTAssertTrue(line("Unser eigener").waitForExistence(timeout: 60), "the computer's line with the group's sticker didn't come")
+        // A large file: its row brings it in pieces when tapped, and then it opens.
+        let file = app.buttons["File notizen.bin"]
+        XCTAssertTrue(file.waitForExistence(timeout: 120), "the computer's file didn't come")
         sleep(4)
         shot("5-answer")
+        file.tap()
+        // It is brought and opens by itself (QuickLook, over the chat); closed again, its row says that it is here.
+        var opened = false
+        let until = Date().addingTimeInterval(240)
+        while Date() < until {
+            // QuickLook's own button to close, whatever this iOS calls it; its row is covered while it is open.
+            if !file.exists {
+                if !opened { sleep(2); shot("5a00-file") }
+                opened = true
+                // Its button to close is at the top right, by whatever name.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.905, dy: 0.097)).tap()
+                sleep(2)
+            }
+            if opened, file.exists, file.value as? String == "here" { break }
+            sleep(1)
+        }
+        XCTAssertTrue(opened, "the file didn't open: \(file.exists ? file.value ?? "" : "its row is covered")")
+        XCTAssertEqual(file.value as? String, "here", "the file's row doesn't say that it is here")
+        shot("5a01-file-here")
         // The picture, tapped, fills the screen, and closes again.
         app.images.matching(NSPredicate(format: "label == %@", "Picture")).firstMatch.tap()
         XCTAssertTrue(app.buttons["Close"].waitForExistence(timeout: 20), "the picture didn't open large")

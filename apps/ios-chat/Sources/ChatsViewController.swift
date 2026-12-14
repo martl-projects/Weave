@@ -1,3 +1,4 @@
+import AuthenticationServices
 import UIKit
 import WeaveNode
 
@@ -135,7 +136,8 @@ enum Times {
     }
 }
 
-/// The person's chats, the latest first: their groups and their direct chats. Tap one to chat in it.
+/// The person's chats, the latest first: their groups and their direct chats. Tap one to chat in it. Beside them their
+/// projects, which are about their boards (a Kanban, a photo book, a game: each through its lens): tap one for those.
 final class ChatsViewController: UITableViewController {
     /// One row: a group or a direct chat, with what was last said in it.
     struct Chat {
@@ -151,6 +153,11 @@ final class ChatsViewController: UITableViewController {
     }
 
     private var chats: [Chat] = []
+    private var projects: [Chat] = []
+    private let head = UILabel()
+    private let pick = UISegmentedControl(items: ["Chats", "Projects"])
+    /// What the list shows now: the chats, or the projects.
+    private var rows: [Chat] { pick.selectedSegmentIndex == 1 ? projects : chats }
     private let whose = UILabel()
     private var loading = false
     private var again = false
@@ -160,25 +167,30 @@ final class ChatsViewController: UITableViewController {
         // The screen's name is in its own head, large, with whose chats these are; the bar keeps only its button.
         navigationItem.backButtonTitle = "Chats"
         navigationItem.backButtonDisplayMode = .minimal
-        let head = UILabel()
         head.text = "Chats"
         head.font = Theme.font(36, .heavy, rounded: true, like: .largeTitle)
         head.textColor = Theme.ink
         whose.font = Theme.font(15, .medium, like: .subheadline)
         whose.textColor = Theme.soft
-        let heading = UIStackView(arrangedSubviews: [head, whose])
+        pick.selectedSegmentIndex = 0
+        pick.selectedSegmentTintColor = Theme.raised
+        pick.setTitleTextAttributes([.foregroundColor: Theme.soft, .font: Theme.font(14, .semibold, rounded: true)], for: .normal)
+        pick.setTitleTextAttributes([.foregroundColor: Theme.ink, .font: Theme.font(14, .semibold, rounded: true)], for: .selected)
+        pick.addTarget(self, action: #selector(picked), for: .valueChanged)
+        let heading = UIStackView(arrangedSubviews: [head, whose, pick])
         heading.axis = .vertical
         heading.spacing = 2
+        heading.setCustomSpacing(14, after: whose)
         heading.isLayoutMarginsRelativeArrangement = true
         heading.layoutMargins = UIEdgeInsets(top: 0, left: 20, bottom: 14, right: 20)
-        heading.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 82)
+        heading.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 128)
         tableView.tableHeaderView = heading
         tableView.register(ChatCell.self, forCellReuseIdentifier: "chat")
         tableView.rowHeight = 78
         tableView.separatorStyle = .none
         tableView.backgroundColor = Theme.ground
         let leave = UIAction(title: "Leave this phone", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { [weak self] _ in self?.leave() }
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: [leave]))
+        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: [UIAction(title: "My accounts elsewhere", image: UIImage(systemName: "checkmark.seal")) { [weak self] _ in self?.accounts() }, leave]))
         navigationItem.rightBarButtonItem?.accessibilityIdentifier = "more"
         navigationItem.rightBarButtonItem?.tintColor = Theme.ink
         refreshControl = UIRefreshControl()
@@ -232,12 +244,25 @@ final class ChatsViewController: UITableViewController {
                     for index in chats.indices { chats[index].unread = waiting[chats[index].space.id] ?? 0 }
                 }
                 self.chats = chats.sorted { ($0.time ?? .distantPast, $1.title) > ($1.time ?? .distantPast, $0.title) }
-                self.tableView.reloadData()
-                self.tableView.backgroundView = chats.isEmpty ? Self.empty() : nil
+                // The projects, by when something was last said in one: asked nothing more of each, there may be many.
+                self.projects = spaces.filter { $0.kind == "project" }
+                    .map { Chat(space: $0, title: $0.name, direct: false, preview: "Boards and chat", time: $0.channels?.compactMap { Times.date($0.last) }.max()) }
+                    .sorted { ($0.time ?? .distantPast, $1.title) > ($1.time ?? .distantPast, $0.title) }
+                self.shown()
             } catch {
                 self.navigationItem.prompt = error.localizedDescription
             }
         }
+    }
+
+    @objc private func picked() {
+        head.text = pick.selectedSegmentIndex == 1 ? "Projects" : "Chats"
+        shown()
+    }
+
+    private func shown() {
+        tableView.reloadData()
+        tableView.backgroundView = rows.isEmpty ? Self.empty(projects: pick.selectedSegmentIndex == 1) : nil
     }
 
     /// A message in one line: who, and what (a mini app by its title, a file by its name).
@@ -248,14 +273,14 @@ final class ChatsViewController: UITableViewController {
         return who + message.text.replacingOccurrences(of: "\n", with: " ")
     }
 
-    private static func empty() -> UIView {
+    private static func empty(projects: Bool) -> UIView {
         let title = UILabel()
-        title.text = "No chats yet"
+        title.text = projects ? "No projects yet" : "No chats yet"
         title.font = Theme.font(22, .bold, rounded: true, like: .title2)
         title.textColor = Theme.ink
         title.textAlignment = .center
         let more = UILabel()
-        more.text = "Groups and friends from your other devices appear here."
+        more.text = projects ? "Projects from your other devices appear here, with their boards." : "Groups and friends from your other devices appear here."
         more.font = Theme.font(16, .regular, like: .callout)
         more.textColor = Theme.soft
         more.numberOfLines = 0
@@ -274,6 +299,73 @@ final class ChatsViewController: UITableViewController {
         return box
     }
 
+    /// The person's accounts on other platforms (GitHub), each checked now by its platform's verifier: one of Weave's
+    /// services, which runs on this phone and asks the platform itself. Where a verifier makes the proof itself (a
+    /// sign-in with a code), an account is linked from here.
+    private func accounts() {
+        let say = UIAlertController(title: "My accounts elsewhere", message: "Checking…", preferredStyle: .alert)
+        say.addAction(UIAlertAction(title: "OK", style: .cancel))
+        present(say, animated: true)
+        Task { @MainActor in
+            do {
+                let node = AppDelegate.node
+                let found = try await node.call("accounts") as? [[String: Any]] ?? []
+                let lines = found.map { account -> String in
+                    let checked = account["verified"] as? Bool
+                    return "\(account["platform"] as? String ?? "?"): \(account["handle"] as? String ?? "?") · \(checked == true ? "checked ✓" : checked == false ? "doesn't hold" : "couldn't be checked")"
+                }
+                Log.say("chat [accounts] \(lines.isEmpty ? "none" : lines.joined(separator: " | "))")
+                // The platforms whose verifier proves an account in one go, and that aren't linked yet.
+                let platforms = (try? await node.call("platforms") as? [[String: Any]]) ?? []
+                let open = platforms.filter { platform in platform["prove"] as? Bool == true && !found.contains { $0["platform"] as? String == platform["platform"] as? String } }
+                // The first dialog is replaced: an alert takes no new buttons once it is shown.
+                say.dismiss(animated: false) {
+                    let list = UIAlertController(title: "My accounts elsewhere", message: lines.isEmpty ? "None yet." : lines.joined(separator: "\n"), preferredStyle: .alert)
+                    for platform in open {
+                        guard let name = platform["platform"] as? String else { continue }
+                        list.addAction(UIAlertAction(title: "Link \(platform["title"] as? String ?? name)…", style: .default) { [weak self] _ in self?.link(name) })
+                    }
+                    list.addAction(UIAlertAction(title: "OK", style: .cancel))
+                    self.present(list, animated: true)
+                }
+            } catch {
+                say.message = error.localizedDescription
+                Log.say("chat [accounts] failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Link an account with its platform's own sign-in with a code: the verifier asks for a code, the person enters
+    /// it there (in the browser, signed in as that account), and the verifier leaves the proof and checks it.
+    private func link(_ platform: String) {
+        Task { @MainActor in
+            let node = AppDelegate.node
+            do {
+                guard let started = try await node.call("startAccountProof", [["platform": platform]]) as? [String: Any], let id = started["id"] as? String,
+                      let code = started["code"] as? String, let address = (started["url"] as? String).flatMap({ URL(string: $0) }), address.scheme == "https"
+                else { throw NSError(domain: "WeaveChat", code: 3, userInfo: [NSLocalizedDescriptionKey: "it gave no code"]) }
+                Log.say("chat [accounts] a code came for \(platform)")
+                self.present(CodeViewController(code: code, address: address), animated: true)
+                let linked = try await node.call("finishAccountProof", [["id": id]]) as? [[String: Any]] ?? []
+                let mine = linked.first { $0["platform"] as? String == platform }
+                Log.say("chat [accounts] linked \(platform): \(mine?["handle"] as? String ?? "?") verified \(String(describing: mine?["verified"]))")
+                self.tellAccounts("\(platform): \(mine?["handle"] as? String ?? "?") is linked\(mine?["verified"] as? Bool == true ? " and checked ✓" : "")")
+            } catch {
+                Log.say("chat [accounts] linking \(platform) failed: \(error.localizedDescription)")
+                self.tellAccounts(error.localizedDescription)
+            }
+        }
+    }
+
+    private func tellAccounts(_ text: String) {
+        let show = {
+            let say = UIAlertController(title: "My accounts elsewhere", message: text, preferredStyle: .alert)
+            say.addAction(UIAlertAction(title: "OK", style: .default))
+            self.present(say, animated: true)
+        }
+        if let code = presentedViewController as? CodeViewController { code.close(then: show) } else if presentedViewController != nil { dismiss(animated: false, completion: show) } else { show() }
+    }
+
     private func leave() {
         let ask = UIAlertController(title: "Leave this phone?", message: "Everything of your account goes from this phone. A code from your computer or your 24 words bring it back.", preferredStyle: .alert)
         ask.addAction(UIAlertAction(title: "Cancel", style: .cancel))
@@ -286,17 +378,141 @@ final class ChatsViewController: UITableViewController {
         present(ask, animated: true)
     }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { chats.count }
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { rows.count }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "chat", for: indexPath) as! ChatCell
-        cell.show(chats[indexPath.row])
+        cell.show(rows[indexPath.row])
         return cell
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        let chat = chats[indexPath.row]
-        navigationController?.pushViewController(ChatViewController(space: chat.space, title: chat.title, direct: chat.direct), animated: true)
+        let chat = rows[indexPath.row]
+        // A project opens at its boards, with its chat one tap away; anything else is a chat.
+        let next: UIViewController = chat.space.kind == "project" ? BoardsViewController(space: chat.space, chat: true) : ChatViewController(space: chat.space, title: chat.title, direct: chat.direct)
+        navigationController?.pushViewController(next, animated: true)
+    }
+}
+
+/// The code of a sign-in elsewhere (GitHub's, to link an account): large, with a button that copies it and one that
+/// opens the page it is entered at. It stays until the person closes it or the linking is done.
+///
+/// The page opens inside the app (iOS's own sign-in sheet, which knows who is signed in in Safari), not in Safari:
+/// the node has to stay awake to hear that the code was entered, and iOS ends an app that works on in the background
+/// (martl's iPhone, 14.12.2026: ended half a minute after Safari came to the front, the linking with it).
+final class CodeViewController: UIViewController, ASWebAuthenticationPresentationContextProviding {
+    private var page: ASWebAuthenticationSession?
+
+    private let code: String
+    private let address: URL
+    private let copy = Theme.quietButton("Copy code")
+
+    init(code: String, address: URL) {
+        self.code = code
+        self.address = address
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .pageSheet
+        if let sheet = sheetPresentationController {
+            sheet.detents = [.medium()]
+            sheet.prefersGrabberVisible = true
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("no storyboard") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = Theme.ground
+        let host = address.host ?? "the page"
+        let title = UILabel()
+        title.text = "Link your account"
+        title.font = Theme.font(22, .bold, rounded: true, like: .title2)
+        title.textColor = Theme.ink
+        title.textAlignment = .center
+        let about = UILabel()
+        about.text = "Sign in to \(host) and enter this code. The page closes by itself once your account is linked."
+        about.font = Theme.font(16, .regular, like: .callout)
+        about.textColor = Theme.soft
+        about.numberOfLines = 0
+        about.textAlignment = .center
+        let shown = UILabel()
+        shown.text = code
+        shown.font = UIFont.monospacedSystemFont(ofSize: 34, weight: .bold)
+        shown.textColor = Theme.ink
+        shown.textAlignment = .center
+        shown.adjustsFontSizeToFitWidth = true
+        shown.accessibilityIdentifier = "code"
+        let open = Theme.primaryButton("Open \(host)", symbol: "safari")
+        open.addTarget(self, action: #selector(openPage), for: .touchUpInside)
+        copy.addTarget(self, action: #selector(copyCode), for: .touchUpInside)
+        copy.configuration?.image = UIImage(systemName: "doc.on.doc", withConfiguration: UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold))
+        copy.configuration?.imagePadding = 8
+        // That something is still going on here: the linking takes a few seconds after the code was entered.
+        let turning = UIActivityIndicatorView(style: .medium)
+        turning.color = Theme.soft
+        turning.startAnimating()
+        let waiting = UILabel()
+        waiting.text = "Waiting for \(host)…"
+        waiting.font = Theme.font(14, .medium, like: .footnote)
+        waiting.textColor = Theme.soft
+        let state = UIStackView(arrangedSubviews: [turning, waiting])
+        state.spacing = 8
+        let stateRow = UIStackView(arrangedSubviews: [state])
+        stateRow.axis = .vertical
+        stateRow.alignment = .center
+        let stack = UIStackView(arrangedSubviews: [title, about, shown, copy, open, stateRow])
+        stack.axis = .vertical
+        stack.spacing = 14
+        stack.setCustomSpacing(22, after: about)
+        stack.setCustomSpacing(6, after: shown)
+        stack.setCustomSpacing(22, after: copy)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 34),
+            stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
+            stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28),
+        ])
+    }
+
+    @objc private func copyCode() {
+        UIPasteboard.general.string = code
+        // Said on the button itself: the code is in the clipboard now.
+        copy.configuration?.attributedTitle = AttributedString("Copied ✓", attributes: AttributeContainer([.font: Theme.font(15, .semibold, rounded: true, like: .subheadline)]))
+    }
+
+    @objc private func openPage() {
+        // The code is wanted there next: copied, and said so.
+        copyCode()
+        // No address comes back from this page: it is closed when the linking is done (viewWillDisappear), or by hand.
+        let page = ASWebAuthenticationSession(url: address, callbackURLScheme: "weave-chat-code") { _, _ in }
+        page.presentationContextProvider = self
+        page.prefersEphemeralWebBrowserSession = false
+        self.page = page
+        if !page.start() { UIApplication.shared.open(address) }
+    }
+
+    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+        view.window ?? ASPresentationAnchor()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        page?.cancel()
+        page = nil
+    }
+
+    /// The linking is done (or failed): the page goes, then this sheet.
+    func close(then: @escaping () -> Void) {
+        let page = self.page
+        self.page = nil
+        // From whoever showed this sheet: that takes the sheet and the page above it away in one go. Asked of the
+        // sheet itself, only the page above it would go, and what comes next would find the sheet still there.
+        (presentingViewController ?? self).dismiss(animated: true) {
+            page?.cancel()
+            then()
+        }
     }
 }
 
