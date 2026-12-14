@@ -156,6 +156,7 @@ import { dirname, join as joinPath, resolve as resolvePath } from 'node:path';
 import { backupKey, readBackup, readBackupHead, writeBackup, type BackupHead } from './backupfile.ts';
 import { hostname } from 'node:os';
 import { LiveRooms } from './live.ts';
+import { KIND_STREAM, LiveStreams, streamsOf, type StreamInfo } from './streams.ts';
 import { loadAgents, saveAgent, loadEncryptionKeys, loadIdentity, saveDevice, saveEncryptionKeys, type AgentKey, type EncryptionKey } from './keystore.ts';
 import { acquireLock } from './lock.ts';
 import { machinePolicy } from './machine.ts';
@@ -391,6 +392,27 @@ export class WeaveNode implements Backend {
     servicePort: (room) => this.#website.roomService(room)?.port,
     personHeader: (room, person) => this.#website.personHeader(room, person),
     seed: (roomId) => this.#website.roomSeed(roomId),
+    nameOf: (did) => this.nameOf(did),
+    changed: () => this.#emitLive(),
+  });
+  /** Live streams in groups and projects: a tree of members passing the picture on (see streams.ts). */
+  #streams = new LiveStreams({
+    dht: () => this.#swarm?.swarm.dht,
+    signer: () => this.identity,
+    personOf: (signer) => {
+      const person = this.replica.authority.personOf(signer);
+      const grant = this.replica.authority.grant(signer);
+      return grant && grant.revokedAfter !== undefined ? undefined : person;
+    },
+    member: (space, person) => {
+      const stored = this.#spaces.get(space);
+      return !!stored && this.#kernel.state(stored).members.has(person);
+    },
+    announce: (space, body) => {
+      const stored = this.#spaces.get(space);
+      if (stored) this.replica.write(this.identity, sealFor(this.#managed.cipher(stored), { kind: KIND_STREAM, body }));
+    },
+    streams: () => [...this.#spaces.values()].filter((s) => s.kind === 'group' || s.kind === 'project').flatMap((s) => streamsOf(s.id, this.#kernel.entries(s))),
     nameOf: (did) => this.nameOf(did),
     changed: () => this.#emitLive(),
   });
@@ -1918,6 +1940,7 @@ export class WeaveNode implements Backend {
       await (await appApi?.catch(() => undefined))?.close();
     }
     await this.#remote.close();
+    await this.#streams.close();
     await this.#live.close();
     this.#holder.stop();
     clearTimeout(this.#relayCheck);
@@ -4887,6 +4910,31 @@ export class WeaveNode implements Backend {
 
   websiteEnv(...args: Parameters<Website['websiteEnv']>): ReturnType<Website['websiteEnv']> {
     return this.#website.websiteEnv(...args);
+  }
+
+  /** Live streams in a group or project (or all of yours): open ones, and those this computer streams or watches. */
+  async streams(space?: string): Promise<StreamInfo[]> {
+    return this.#streams.list(space ? this.#kernel.space(space).id : undefined);
+  }
+
+  /** Stream into a group or project: a test picture, or a camera (ffmpeg needed). Its members watch with watchStream. */
+  async startStream(input: { space: string; name: string; camera?: string; bitrateKbps?: number; synthetic?: boolean }): Promise<StreamInfo> {
+    const space = this.#kernel.space(input.space);
+    if (space.kind !== 'group' && space.kind !== 'project') throw new Error(`streams are for groups and projects; ${space.name} is a ${space.kind}`);
+    return this.#streams.start({ ...input, space: space.id });
+  }
+
+  async stopStream(stream: string): Promise<void> {
+    await this.#streams.stop(stream);
+  }
+
+  /** Watch a stream: StreamInfo.watching.url is the page to open; this computer passes it on to up to 4 others. */
+  async watchStream(stream: string): Promise<StreamInfo> {
+    return this.#streams.watch(stream);
+  }
+
+  async leaveStream(stream: string): Promise<void> {
+    await this.#streams.leave(stream);
   }
 
   websites(...args: Parameters<Website['websites']>): ReturnType<Website['websites']> {

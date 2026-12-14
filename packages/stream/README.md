@@ -9,7 +9,15 @@ A streamer's picture reaches its viewers through the viewers themselves, about a
 
 - **Over Weave's network.** Nodes reach each other over TCP on one computer (tests, benchmark) or over HyperDHT, as Weave's rooms do: a node's address is the public key it listens on, connections are Noise-encrypted UDX streams, holepunched through home routers.
 
-Not yet: Weave's keys and groups (a ticket carries the keys for now), stripes over several trees, forward error correction, unreliable channels, a measurement between computers in different places.
+- **In a group.** `weave stream start <group>` announces the stream in the group, sealed for its members (`weave.stream`: where to join, the streamer's signing key, the stream key: packages/node/src/streams.ts). Every connection in the tree opens with a proof (who this is, signed by their device key, bound to that connection's DHT key); the streamer's node and every relay take only members of the group. Someone removed from the group is turned away, though they still know the stream.
+
+```bash
+weave stream start Familie Weihnachten          # a test picture; --camera "<name>" for a camera
+weave streams                                   # on another member's computer
+weave stream watch <stream>                     # prints the page to open
+```
+
+Not yet: stripes over several trees, forward error correction, unreliable channels, a page in the app, a measurement between computers in different places.
 
 ```bash
 node packages/stream/src/demo.ts --relays 60 --fanout 3 --hop 40 --net dht   # watch at http://127.0.0.1:8870/

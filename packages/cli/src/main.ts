@@ -68,6 +68,7 @@ import {
   type TreasuryInfo,
   type WalletInfo,
   type WebsiteInfo,
+  type StreamInfo,
   type LinkInfo,
   SqliteStore,
   machinePolicy,
@@ -398,6 +399,12 @@ artifacts and websites: a project's releases, and websites that run them (needs 
   website chat <website>     the website's chat (never stored)
   website say <website> <text...>  say something in it
 
+live streams (a group's members pass the picture on to each other, about a second behind):
+  streams [--group <g>]      open streams in your groups and projects
+  stream start <group> [name...]  stream a test picture into a group or project [--camera <name>: a camera, ffmpeg needed]
+  stream watch <stream>      watch: prints the page to open; this computer passes it on to up to 4 others
+  stream leave|stop <stream> stop watching, or end your stream
+
 direct chats with friends (people you follow who follow you back):
   chats                      your chats, most recent first
   dm <who>                   read your chat with a friend     [-n <count>]
@@ -558,6 +565,7 @@ const { values, positionals } = parseArgs({
     creator: { type: 'string' },
     show: { type: 'string' },
     tiers: { type: 'string' },
+    camera: { type: 'string' },
     signature: { type: 'string' },
     starts: { type: 'string' },
     ends: { type: 'string' },
@@ -999,6 +1007,11 @@ function readBundle(): Bundle | undefined {
   const file = [process.env.WEAVE_BUNDLE, machine, join(import.meta.dirname, 'weave.bundle.json'), join(import.meta.dirname, '..', '..', '..', 'weave.bundle.json')].find((f): f is string => !!f && existsSync(f));
   return file ? (JSON.parse(readFileSync(file, 'utf8')) as Bundle) : undefined;
 }
+
+const streamLine = (s: StreamInfo) => {
+  const state = s.hosting ? `streaming, ${s.audience?.watching ?? 0} watching` : s.watching ? `watching at ${s.watching.url} (${s.watching.depth} hops down, feeding ${s.watching.feeding})` : s.open ? 'watch with: weave stream watch ' + s.id.slice(0, 8) : 'ended';
+  return `${s.id.slice(0, 8)}  ${s.name.padEnd(24)}  ${(s.host.name ?? s.host.did).padEnd(14)}  ${state}`;
+};
 
 const websiteLine = (r: WebsiteInfo) => {
   const who = r.mine ? 'yours, served here' : `${r.host.name ?? r.host.did}'s`;
@@ -2945,6 +2958,29 @@ ${postLine(p)}`);
         return out({ said: words.join(' ') }, () => 'said');
       }
       throw new Error('usage: weave website open|env|visit|leave|close|chat|say — see "weave --help"');
+    }
+
+    case 'streams': {
+      const list = await (await backend()).streams(values.group);
+      return out(list, () => list.map(streamLine).join('\n') || '(no streams on)');
+    }
+
+    case 'stream': {
+      const [sub, ref, ...words] = args;
+      const b = await backend({ needsDaemon: true });
+      if (sub === 'start' && ref) {
+        const s = await b.startStream({ space: ref, name: words.join(' ') || 'Live', ...(values.camera ? { camera: values.camera } : {}) });
+        return out(s, () => `${streamLine(s)}\n  its members watch with: weave stream watch ${s.id.slice(0, 8)}  (end it: weave stream stop ${s.id.slice(0, 8)})`);
+      }
+      if (sub === 'watch' && ref) {
+        const s = await b.watchStream(ref);
+        return out(s, () => `watching ${s.name}: open ${s.watching?.url}\n(${s.watching?.depth} hops below ${s.host.name ?? 'the streamer'}; stop with: weave stream leave ${s.id.slice(0, 8)})`);
+      }
+      if ((sub === 'leave' || sub === 'stop') && ref) {
+        await (sub === 'stop' ? b.stopStream(ref) : b.leaveStream(ref));
+        return out({ [sub]: ref }, () => (sub === 'stop' ? 'stream ended' : 'stopped watching'));
+      }
+      throw new Error('usage: weave stream start <group> [name] [--camera <name>] | watch <stream> | leave <stream> | stop <stream>');
     }
 
     case 'chats': {

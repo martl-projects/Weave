@@ -35,6 +35,10 @@ export interface NodeOptions {
   name?: string;
   /** How it reaches others; TCP on this computer by default. */
   transport?: Transport;
+  /** What this node says about itself on a connection it opens (Weave: who it is, signed, bound to that connection). */
+  prove?: (link: Duplex) => unknown;
+  /** Whether to take a connection, from what its other end said: without it, everyone is taken. */
+  admit?: (proof: unknown, link: Duplex) => boolean;
 }
 
 interface Placed {
@@ -46,7 +50,7 @@ interface Placed {
   children: Set<string>;
 }
 
-type Hello = { type: 'child'; id: string } | { type: 'join'; id: string; address: string; fanout: number } | { type: 'lost'; id: string };
+type Hello = ({ type: 'child'; id: string } | { type: 'join'; id: string; address: string; fanout: number } | { type: 'lost'; id: string }) & { proof?: unknown };
 
 /** What a node keeps to start a newcomer: the init segment and everything since the last keyframe. */
 class StartCache {
@@ -106,6 +110,10 @@ export class StreamNode extends EventEmitter {
       readFrames(link, (kind, bytes) => {
         if (kind !== CONTROL) return;
         const message = JSON.parse(bytes.toString()) as Hello;
+        if (first && this.options.admit && !this.options.admit(message.proof, link)) {
+          debug('refused', this.id, message.type);
+          return void link.destroy();
+        }
         if (first) this.onHello(link, message);
         else this.onLater(link, message);
         first = false;
@@ -129,7 +137,8 @@ export class StreamNode extends EventEmitter {
     const link = this.transport.connect(coordinator);
     this.coordinator = link;
     const done = new Promise<void>((resolve, reject) => {
-      link.once('error', reject);
+      link.once('error', (e: Error) => reject(new Error(`the stream turned this node away, or went (${e.message})`)));
+      link.once('close', () => reject(new Error('the stream turned this node away, or went')));
       readFrames(link, (kind, bytes) => {
         if (kind !== CONTROL) return;
         const message = JSON.parse(bytes.toString()) as { type: string; parent?: { id: string; address: string }; depth?: number };
@@ -141,7 +150,7 @@ export class StreamNode extends EventEmitter {
       });
     });
     link.on('error', (e: Error) => debug('coordinator link', this.id, e.message));
-    link.write(control({ type: 'join', id: this.id, address: this.address, fanout: this.options.fanout }));
+    link.write(control({ type: 'join', id: this.id, address: this.address, fanout: this.options.fanout, proof: this.options.prove?.(link) }));
     await done;
   }
 
@@ -151,7 +160,7 @@ export class StreamNode extends EventEmitter {
     const link = this.transport.connect(parent.address);
     this.parent = link;
     readFrames(link, (kind, bytes) => kind === CHUNK && this.onChunk(bytes));
-    link.write(control({ type: 'child', id: this.id }));
+    link.write(control({ type: 'child', id: this.id, proof: this.options.prove?.(link) }));
     link.on('error', (e: Error) => debug('parent link', this.id, e.message));
     link.on('close', () => {
       if (this.parent !== link || this.closed) return;

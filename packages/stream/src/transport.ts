@@ -1,7 +1,7 @@
 import { createConnection, createServer, type AddressInfo, type Server } from 'node:net';
 import type { Duplex } from 'node:stream';
 import HyperDHT from 'hyperdht';
-import type { DhtServer } from 'hyperswarm';
+import type { DhtServer, HyperDHT as Dht } from 'hyperswarm';
 
 /*
  * How stream nodes reach each other. A node listens at an address and others
@@ -46,10 +46,10 @@ export class TcpTransport implements Transport {
 
 export class DhtTransport implements Transport {
   private server?: DhtServer;
-  private dht: HyperDHT;
+  private dht: Dht;
 
   /** On a DHT node this process shares (one is enough for any number of stream nodes). */
-  constructor(dht: HyperDHT) {
+  constructor(dht: Dht) {
     this.dht = dht;
   }
 

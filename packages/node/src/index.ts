@@ -153,3 +153,4 @@ export { readSecretJson, useDeviceKey, useHomeKey, vaultOf, writeSecretJson } fr
 export { keepReconciling } from './reconciling.ts';
 export { filePushHost, type PushFile } from './pushfile.ts';
 export { KIND_PUSH_TARGET, PushTargets, notifies, postPush, type PushHost, type PushNotice, type PushSend, type PushTarget } from './pushtargets.ts';
+export { KIND_STREAM, streamsOf, type Stream, type StreamInfo } from './streams.ts';
