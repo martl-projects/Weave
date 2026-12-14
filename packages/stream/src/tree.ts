@@ -1,7 +1,8 @@
 import { EventEmitter } from 'node:events';
-import { createConnection, createServer, type AddressInfo, type Server, type Socket } from 'node:net';
 import type { KeyObject } from 'node:crypto';
+import type { Duplex } from 'node:stream';
 import { checkChunk, INIT, KEYFRAME, openChunk, sealChunk, type Chunk, type StreamKeys } from './chunk.ts';
+import { TcpTransport, type Transport } from './transport.ts';
 import { CHUNK, CONTROL, control, frame, readFrames } from './wire.ts';
 
 /*
@@ -19,8 +20,9 @@ import { CHUNK, CONTROL, control, frame, readFrames } from './wire.ts';
  * so it can start playing. When a parent goes away its children ask the
  * coordinator again and are placed elsewhere, away from their own subtree.
  *
- * Plain TCP on this machine for now, with an optional delay per hop to stand
- * in for the network; the swarm (UDX, unreliable channels) comes later.
+ * Every node listens at one address (its transport's: a port on this computer,
+ * or a public key on Weave's DHT). The first frame on a connection says what
+ * it is: a child coming to be fed, or, at the streamer's node, someone joining.
  */
 
 export interface NodeOptions {
@@ -31,16 +33,20 @@ export interface NodeOptions {
   /** The stream key, for a node that watches: without it a node only relays. */
   key?: Uint8Array;
   name?: string;
+  /** How it reaches others; TCP on this computer by default. */
+  transport?: Transport;
 }
 
 interface Placed {
   id: string;
-  address: { host: string; port: number };
+  address: string;
   fanout: number;
   parent?: string;
   depth: number;
   children: Set<string>;
 }
+
+type Hello = { type: 'child'; id: string } | { type: 'join'; id: string; address: string; fanout: number } | { type: 'lost'; id: string };
 
 /** What a node keeps to start a newcomer: the init segment and everything since the last keyframe. */
 class StartCache {
@@ -58,8 +64,12 @@ class StartCache {
   }
 }
 
+const debug = (...args: unknown[]): void => void (process.env.STREAM_DEBUG && console.error(...args));
+
 export class StreamNode extends EventEmitter {
   readonly id: string;
+  /** Where others reach this node. */
+  address = '';
   depth = 0;
   parentId?: string;
   /** Bytes this node has written to its children: its upload. */
@@ -68,91 +78,93 @@ export class StreamNode extends EventEmitter {
   rejected = 0;
   /** The last chunk taken (its seq). */
   last?: number;
-  protected server!: Server;
-  protected children = new Map<Socket, string>();
+  protected children = new Map<Duplex, string>();
   protected cache = new StartCache();
-  private parent?: Socket;
-  private coordinator?: Socket;
-  private closed = false;
-
+  protected transport: Transport;
   protected verifying: KeyObject;
   protected options: NodeOptions;
+  private parent?: Duplex;
+  private coordinator?: Duplex;
+  private closed = false;
 
   constructor(verifying: KeyObject, options: NodeOptions) {
     super();
     this.verifying = verifying;
     this.options = options;
+    this.transport = options.transport ?? new TcpTransport();
     this.id = options.name ?? Math.random().toString(36).slice(2, 10);
   }
 
-  get port(): number {
-    return (this.server.address() as AddressInfo).port;
+  get childCount(): number {
+    return this.children.size;
   }
 
   async listen(): Promise<void> {
-    this.server = createServer((socket) => this.acceptChild(socket));
-    await new Promise<void>((resolve) => this.server.listen({ port: 0, host: '127.0.0.1', backlog: 1024 }, resolve));
+    this.address = await this.transport.listen((link) => {
+      link.on('error', (e: Error) => debug('incoming', this.id, e.message));
+      let first = true;
+      readFrames(link, (kind, bytes) => {
+        if (kind !== CONTROL) return;
+        const message = JSON.parse(bytes.toString()) as Hello;
+        if (first) this.onHello(link, message);
+        else this.onLater(link, message);
+        first = false;
+      });
+    });
   }
 
-  /** Join a stream through its coordinator (the streamer's node); resolves once placed. */
-  async join(coordinatorPort: number): Promise<void> {
+  protected onHello(link: Duplex, hello: Hello): void {
+    if (hello.type !== 'child') return void link.destroy();
+    this.children.set(link, hello.id);
+    link.on('close', () => this.children.delete(link));
+    for (const f of this.cache.frames()) this.send(link, f);
+  }
+
+  /** Control frames after the first: only the coordinator takes any. */
+  protected onLater(_link: Duplex, _message: Hello): void {}
+
+  /** Join a stream through its coordinator (the streamer's node, at that address); resolves once placed. */
+  async join(coordinator: string): Promise<void> {
     await this.listen();
-    const socket = createConnection({ host: '127.0.0.1', port: coordinatorPort });
-    socket.setNoDelay(true);
-    this.coordinator = socket;
-    let placed!: () => void;
+    const link = this.transport.connect(coordinator);
+    this.coordinator = link;
     const done = new Promise<void>((resolve, reject) => {
-      placed = resolve;
-      socket.once('error', reject);
+      link.once('error', reject);
+      readFrames(link, (kind, bytes) => {
+        if (kind !== CONTROL) return;
+        const message = JSON.parse(bytes.toString()) as { type: string; parent?: { id: string; address: string }; depth?: number };
+        if (message.type === 'place' && message.parent) {
+          this.depth = message.depth!;
+          this.attach(message.parent);
+          resolve();
+        }
+      });
     });
-    readFrames(socket, (kind, bytes) => {
-      if (kind !== CONTROL) return;
-      const message = JSON.parse(bytes.toString()) as { type: string; parent?: { id: string; port: number }; depth?: number };
-      if (message.type === 'place' && message.parent) {
-        this.depth = message.depth!;
-        this.attach(message.parent);
-        placed();
-      }
-    });
-    socket.on('error', (e) => process.env.STREAM_DEBUG && console.error('coordinator link', this.id, e.message));
-    socket.write(control({ type: 'join', id: this.id, port: this.port, fanout: this.options.fanout }));
+    link.on('error', (e: Error) => debug('coordinator link', this.id, e.message));
+    link.write(control({ type: 'join', id: this.id, address: this.address, fanout: this.options.fanout }));
     await done;
   }
 
-  private attach(parent: { id: string; port: number }): void {
+  private attach(parent: { id: string; address: string }): void {
     this.parent?.destroy();
     this.parentId = parent.id;
-    const socket = createConnection({ host: '127.0.0.1', port: parent.port });
-    socket.setNoDelay(true);
-    this.parent = socket;
-    readFrames(socket, (kind, bytes) => kind === CHUNK && this.onChunk(bytes));
-    socket.write(control({ type: 'child', id: this.id }));
-    socket.on('error', () => {});
-    socket.on('close', () => {
-      if (this.parent !== socket || this.closed) return;
+    const link = this.transport.connect(parent.address);
+    this.parent = link;
+    readFrames(link, (kind, bytes) => kind === CHUNK && this.onChunk(bytes));
+    link.write(control({ type: 'child', id: this.id }));
+    link.on('error', (e: Error) => debug('parent link', this.id, e.message));
+    link.on('close', () => {
+      if (this.parent !== link || this.closed) return;
       this.parent = undefined;
       this.emit('orphaned');
-      this.coordinator?.write(control({ type: 'lost', id: this.id, parent: parent.id }));
+      this.coordinator?.write(control({ type: 'lost', id: this.id }));
     });
   }
 
-  protected acceptChild(socket: Socket): void {
-    socket.setNoDelay(true);
-    socket.on('error', () => {});
-    readFrames(socket, (kind, bytes) => {
-      if (kind !== CONTROL) return;
-      const message = JSON.parse(bytes.toString()) as { type: string; id: string };
-      if (message.type !== 'child') return;
-      this.children.set(socket, message.id);
-      for (const f of this.cache.frames()) this.send(socket, f);
-    });
-    socket.on('close', () => this.children.delete(socket));
-  }
-
-  protected send(socket: Socket, bytes: Buffer): void {
+  protected send(link: Duplex, bytes: Buffer): void {
     this.sent += bytes.length;
-    if (this.options.hopDelay) setTimeout(() => socket.writable && socket.write(bytes), this.options.hopDelay);
-    else if (socket.writable) socket.write(bytes);
+    if (this.options.hopDelay) setTimeout(() => !link.destroyed && link.write(bytes), this.options.hopDelay);
+    else if (!link.destroyed) link.write(bytes);
   }
 
   /** Pass on first, then look. */
@@ -175,21 +187,19 @@ export class StreamNode extends EventEmitter {
     if (this.options.key) this.emit('media', openChunk(bytes, this.options.key));
   }
 
-  close(): void {
+  async close(): Promise<void> {
     this.closed = true;
     this.parent?.destroy();
     this.coordinator?.destroy();
     for (const child of this.children.keys()) child.destroy();
-    this.server?.close();
+    await this.transport.close();
   }
 }
 
 /** The streamer's node: the root of the tree, its coordinator, and where chunks are sealed. */
 export class StreamSource extends StreamNode {
   private placed = new Map<string, Placed>();
-  private control!: Server;
   private seq = 0;
-
   private keys: StreamKeys;
 
   constructor(keys: StreamKeys, options: NodeOptions) {
@@ -197,33 +207,26 @@ export class StreamSource extends StreamNode {
     this.keys = keys;
   }
 
-  get controlPort(): number {
-    return (this.control.address() as AddressInfo).port;
-  }
-
   async start(): Promise<void> {
     await this.listen();
-    this.placed.set(this.id, { id: this.id, address: { host: '127.0.0.1', port: this.port }, fanout: this.options.fanout, depth: 0, children: new Set() });
-    this.control = createServer((socket) => {
-      socket.setNoDelay(true);
-      socket.on('error', (e) => process.env.STREAM_DEBUG && console.error('control', e.message));
-      let joined: string | undefined;
-      readFrames(socket, (kind, bytes) => {
-        if (kind !== CONTROL) return;
-        const message = JSON.parse(bytes.toString()) as { type: string; id: string; port?: number; fanout?: number };
-        if (message.type === 'join') {
-          joined = message.id;
-          this.placed.set(message.id, { id: message.id, address: { host: '127.0.0.1', port: message.port! }, fanout: message.fanout!, depth: 0, children: new Set() });
-          this.place(message.id, socket);
-        } else if (message.type === 'lost') this.place(message.id, socket);
-      });
-      socket.on('close', () => joined && this.leave(joined));
-    });
-    await new Promise<void>((resolve) => this.control.listen({ port: 0, host: '127.0.0.1', backlog: 1024 }, resolve));
+    this.placed.set(this.id, { id: this.id, address: this.address, fanout: this.options.fanout, depth: 0, children: new Set() });
+  }
+
+  protected override onHello(link: Duplex, hello: Hello): void {
+    if (hello.type === 'child') return super.onHello(link, hello);
+    if (hello.type !== 'join') return void link.destroy();
+    const id = hello.id;
+    this.placed.set(id, { id, address: hello.address, fanout: hello.fanout, depth: 0, children: new Set() });
+    this.place(id, link);
+    link.on('close', () => this.leave(id));
+  }
+
+  protected override onLater(link: Duplex, message: Hello): void {
+    if (message.type === 'lost') this.place(message.id, link);
   }
 
   /** Under the shallowest node with a free slot that isn't in the newcomer's own subtree. */
-  private place(id: string, socket: Socket): void {
+  private place(id: string, link: Duplex): void {
     const node = this.placed.get(id);
     if (!node) return;
     if (node.parent) this.placed.get(node.parent)?.children.delete(id);
@@ -235,16 +238,17 @@ export class StreamSource extends StreamNode {
         candidate.children.add(id);
         node.parent = candidate.id;
         this.setDepth(id, candidate.depth + 1);
-        socket.write(control({ type: 'place', parent: { id: candidate.id, port: candidate.address.port }, depth: node.depth }));
+        link.write(control({ type: 'place', parent: { id: candidate.id, address: candidate.address }, depth: node.depth }));
         return;
       }
-      queue.push(...[...candidate.children].filter((c) => !mine.has(c)));
+      queue.push(...[...candidate.children].filter((c) => !mine.has(c) && this.placed.has(c)));
     }
     // Nowhere to go: every slot is taken. Left out until someone leaves.
   }
 
   private setDepth(id: string, depth: number): void {
-    const node = this.placed.get(id)!;
+    const node = this.placed.get(id);
+    if (!node) return;
     node.depth = depth;
     for (const c of node.children) this.setDepth(c, depth + 1);
   }
@@ -275,10 +279,5 @@ export class StreamSource extends StreamNode {
     this.forward(bytes, flags);
     this.emit('chunk', { seq: chunk.seq, t0, flags, at: t0, depth: 0 });
     return chunk;
-  }
-
-  override close(): void {
-    super.close();
-    this.control?.close();
   }
 }

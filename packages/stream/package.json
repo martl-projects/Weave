@@ -10,5 +10,8 @@
   "scripts": {
     "bench": "node src/bench.ts",
     "demo": "node src/demo.ts"
+  },
+  "dependencies": {
+    "hyperdht": "^6.35.0"
   }
 }

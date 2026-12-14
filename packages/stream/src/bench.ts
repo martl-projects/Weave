@@ -2,6 +2,9 @@ import { parseArgs } from 'node:util';
 import { capture, synthetic } from './capture.ts';
 import { streamKeys } from './chunk.ts';
 import { StreamNode, StreamSource } from './tree.ts';
+import { DhtTransport, type Transport } from './transport.ts';
+import HyperDHT from 'hyperdht';
+import createTestnet from 'hyperdht/testnet.js';
 
 /*
  * How long a chunk takes to reach every depth of the tree, and what the
@@ -21,6 +24,8 @@ const { values } = parseArgs({
     seconds: { type: 'string', default: '15' },
     churn: { type: 'string', default: '0' },
     synthetic: { type: 'boolean', default: false },
+    /** tcp: on this computer; dht: Weave's network (HyperDHT) on a local testnet, one DHT node per stream node. */
+    net: { type: 'string', default: 'tcp' },
   },
 });
 const N = Number(values.nodes);
@@ -29,14 +34,25 @@ const HOP = Number(values.hop);
 const SECONDS = Number(values.seconds);
 const CHURN = Number(values.churn);
 
+const dhts: HyperDHT[] = [];
+let testnet: Awaited<ReturnType<typeof createTestnet>> | undefined;
+if (values.net === 'dht') testnet = await createTestnet(3);
+const transport = async (): Promise<Transport | undefined> => {
+  if (!testnet) return undefined;
+  const dht = new HyperDHT({ bootstrap: testnet.bootstrap });
+  await dht.ready();
+  dhts.push(dht);
+  return new DhtTransport(dht);
+};
+
 const keys = streamKeys();
-const source = new StreamSource(keys, { fanout: FANOUT, hopDelay: HOP });
+const source = new StreamSource(keys, { fanout: FANOUT, hopDelay: HOP, transport: await transport() });
 await source.start();
 
 const nodes: StreamNode[] = [];
 for (let i = 0; i < N; i++) {
-  const node = new StreamNode(keys.verifying, { fanout: FANOUT, hopDelay: HOP, name: `n${i}` });
-  await node.join(source.controlPort);
+  const node = new StreamNode(keys.verifying, { fanout: FANOUT, hopDelay: HOP, name: `n${i}`, transport: await transport() });
+  await node.join(source.address);
   nodes.push(node);
 }
 await new Promise((r) => setTimeout(r, 300));
@@ -63,7 +79,7 @@ const stop = values.synthetic ? synthetic(source, { bitrateKbps: Number(process.
 let churned: StreamNode[] = [];
 if (CHURN) {
   setTimeout(() => {
-    const relays = nodes.filter((n) => (n as unknown as { children: Map<unknown, unknown> }).children.size > 0);
+    const relays = nodes.filter((n) => n.childCount > 0);
     churned = relays.sort(() => Math.random() - 0.5).slice(0, CHURN);
     for (const n of churned) n.close();
     console.log(`churn: ${churned.length} relays left at ${((Date.now() - started) / 1000).toFixed(1)} s`);
@@ -83,7 +99,7 @@ const depths = source.depths();
 const perDepth = new Map<number, number>();
 for (const [id, d] of depths) if (id !== source.id) perDepth.set(d, (perDepth.get(d) ?? 0) + 1);
 
-console.log(`\n${N} nodes, fanout ${FANOUT}, ${HOP} ms per hop, ${SECONDS} s, ${values.synthetic ? 'synthetic' : 'ffmpeg'} chunks`);
+console.log(`\n${N} nodes over ${values.net}, fanout ${FANOUT}, ${HOP} ms per hop, ${SECONDS} s, ${values.synthetic ? 'synthetic' : 'ffmpeg'} chunks`);
 console.log('depth  nodes  p50 ms  p95 ms  max ms');
 for (const d of [...samples.keys()].sort((a, b) => a - b)) {
   const xs = samples.get(d)!;
@@ -116,6 +132,7 @@ for (const n of alive) {
 console.log(`viewers that got nothing: ${alive.filter((n) => n.last === undefined).length}`);
 console.log(`missing chunks: ${missing} across ${alive.length} viewers; nodes with a gap over 600 ms: ${hit}; longest gap ${worstGap} ms`);
 
-for (const n of nodes) n.close();
-source.close();
+await Promise.all([...nodes.map((n) => n.close()), source.close()]);
+await Promise.all(dhts.map((d) => d.destroy({ force: true })));
+await testnet?.destroy();
 process.exit(0);

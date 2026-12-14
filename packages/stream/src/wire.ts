@@ -1,4 +1,4 @@
-import type { Socket } from 'node:net';
+import type { Duplex } from 'node:stream';
 
 /*
  * Frames on a stream connection: 1 byte kind, 4 bytes length, the bytes.
@@ -18,7 +18,7 @@ export function frame(kind: number, bytes: Uint8Array): Buffer {
 export const control = (message: object): Buffer => frame(CONTROL, Buffer.from(JSON.stringify(message)));
 
 /** Call onFrame for every whole frame that arrives on the socket. */
-export function readFrames(socket: Socket, onFrame: (kind: number, bytes: Buffer) => void): void {
+export function readFrames(socket: Duplex, onFrame: (kind: number, bytes: Buffer) => void): void {
   let buf: Buffer = Buffer.alloc(0);
   socket.on('data', (data: Buffer) => {
     buf = buf.length ? Buffer.concat([buf, data]) : data;
