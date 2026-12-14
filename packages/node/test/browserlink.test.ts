@@ -46,6 +46,8 @@ describe('a linked browser', () => {
   // What it refuses as too big (413), and how often it did.
   let tooBig = Infinity;
   let refused = 0;
+  // Whether it ends the connection there instead of answering, as one does that stops listening part-way.
+  let hangUp = false;
   let server: Server;
   let url: string;
   beforeAll(async () => {
@@ -55,6 +57,7 @@ describe('a linked browser', () => {
       let body = '';
       req.on('data', (c) => (body += c));
       req.on('end', () => {
+        if (body.length > tooBig && hangUp) return void (refused++, req.socket.destroy());
         if (body.length > tooBig) return void (refused++, res.writeHead(413).end());
         waiting.set(token, body);
         res.writeHead(201).end();
@@ -180,6 +183,72 @@ describe('a linked browser', () => {
     } finally {
       WeaveNode.linkBudgets = before;
       tooBig = Infinity;
+    }
+  });
+
+  it('counts the room in bytes as they are sent, and takes a connection that ends for "too big"', async () => {
+    const martl = person('Jörg Müßig');
+    await martl.createProject({ name: 'Party' });
+    for (let i = 0; i < 60; i++) await martl.say({ space: 'Party', text: `line ${i} ${'x'.repeat(400)}` });
+    const linked = await martl.linkBrowser({ url });
+    const secret = b64u.decode(new URL(linked.link).hash.slice('#link='.length));
+    const sealed = waiting.get(linkToken(secret))!;
+    const whole = openLink<BrowserHandover>(secret, sealed);
+    const must = JSON.stringify({ ...whole, recent: undefined });
+    const before = WeaveNode.linkBudgets;
+    try {
+      // Room for the keys by their letters, which is less than they are sent as: an umlaut is two bytes.
+      expect(Buffer.byteLength(must)).toBeGreaterThan(must.length);
+      WeaveNode.linkBudgets = [must.length + 2];
+      await expect(martl.linkBrowser({ url, name: 'letters' })).rejects.toThrow(/your account's own events are/);
+
+      // The storage node ends the connection on the big one: the smaller one is made and taken.
+      tooBig = Math.floor(sealed.length * 0.8);
+      hangUp = true;
+      refused = 0;
+      WeaveNode.linkBudgets = [Buffer.byteLength(must) * 100, Buffer.byteLength(must) + 4000];
+      const again = await martl.linkBrowser({ url, name: 'smaller' });
+      expect(refused).toBe(1);
+      expect(waiting.get(linkToken(b64u.decode(new URL(again.link).hash.slice('#link='.length))))!.length).toBeLessThanOrEqual(tooBig);
+
+      // Nothing gets through at all: said so, and the key made for the browser counts for nothing.
+      tooBig = 0;
+      await expect(martl.linkBrowser({ url, name: 'cut' })).rejects.toThrow(/the storage node wasn't reached/);
+      expect((await martl.keys()).find((k) => k.name === 'browser:cut' || k.name === 'cut')?.revokedAfter).toBe(0);
+    } finally {
+      WeaveNode.linkBudgets = before;
+      tooBig = Infinity;
+      hangUp = false;
+    }
+  });
+
+  it('brings every place its newest, however much was said elsewhere since', async () => {
+    const martl = person('martl');
+    await martl.createGroup('Family');
+    for (let i = 0; i < 3; i++) await martl.say({ space: 'Family', text: `family ${i}` });
+    await martl.createProject({ name: 'Busy' });
+    for (let i = 0; i < 120; i++) await martl.say({ space: 'Busy', text: `busy ${i} ${'x'.repeat(400)}` });
+    const take = async () => {
+      const linked = await martl.linkBrowser({ url });
+      const secret = b64u.decode(new URL(linked.link).hash.slice('#link='.length));
+      return openLink<BrowserHandover>(secret, waiting.get(linkToken(secret))!);
+    };
+    const whole = await take();
+    const before = WeaveNode.linkBudgets;
+    try {
+      // Room for the keys, the places and about half of what was said.
+      const all = JSON.stringify(whole).length;
+      const said = whole.recent!.filter((e) => JSON.stringify(e).length > 400).reduce<number>((n, e) => n + JSON.stringify(e).length, 0);
+      WeaveNode.linkBudgets = [all - Math.floor(said / 2)];
+      const web = await WeaveNode.fromBrowserLink(await take(), tempDir());
+      nodes.push(web);
+      const busy = await web.messages('Busy');
+      expect(busy.length).toBeGreaterThan(40);
+      expect(busy.length).toBeLessThan(120);
+      expect(busy.at(-1)?.text).toMatch(/^busy 119 /);
+      expect((await web.messages('Family')).map((m) => m.text)).toEqual(['family 0', 'family 1', 'family 2']);
+    } finally {
+      WeaveNode.linkBudgets = before;
     }
   });
 

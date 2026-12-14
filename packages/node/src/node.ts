@@ -207,12 +207,29 @@ export interface BrowserHandover {
 /** How much of its spaces' content a computer puts in a browser's handover at most, whatever else fits. */
 const LINK_RECENT_BYTES = 4 * 1024 * 1024;
 /**
+ * How many of each space's newest come first, before the newest across all of them: a quiet chat isn't empty on the
+ * phone because a busy project filled the room (martl, 14.12.2026: his family's group, last written in ten days before).
+ */
+const LINK_RECENT_EACH = 40;
+/**
  * How big a handover may be, as the JSON that is sealed: what a storage node takes (storageserver.ts MAX_LINK_BYTES),
  * less the sealing (base64, a third more) and some room. The first is today's storage node; one from before took 8 MB
  * and answers 413, and the handover is made again for the second. A big account's handover was all or nothing
  * (martl, 8.12.2026: his answered 413 and no browser or phone could be linked).
  */
 const LINK_BUDGETS = [23 * 1024 * 1024, 5.5 * 1024 * 1024];
+/**
+ * How many bytes a text is once it is sent (UTF-8), never less: a handover's room is in bytes, and a text's length
+ * counts an umlaut or an emoji once (martl, 14.12.2026: his handover came out just over what the storage node takes).
+ */
+function sentBytes(text: string): number {
+  let n = text.length;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c > 0x7f) n += c > 0x7ff ? 2 : 1;
+  }
+  return n;
+}
 const megabytes = (bytes: number) => `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 import { Website } from './website.ts';
 import { Channels } from './channels.ts';
@@ -1484,7 +1501,7 @@ export class WeaveNode implements Backend {
       ] as unknown as Json[],
       spaces: this.#nodeSpaces(true) as unknown as Json[],
     };
-    const fixed = JSON.stringify(must).length;
+    const fixed = sentBytes(JSON.stringify(must));
     // Nothing reached the browser: its key goes again.
     const failed = (why: string): never => {
       this.replica.write(this.identity, revocation(key, 0));
@@ -1497,8 +1514,14 @@ export class WeaveNode implements Backend {
       // on to its storage node itself, instead of waiting for the storage node to find this computer on the DHT. What
       // doesn't fit comes as everything later does, from its storage node and the person's computers.
       const handover = { ...must, recent: this.#recentForBrowser(budget - fixed) };
-      res = await fetch(`${storage.origin}/link/${linkToken(secret)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: sealLink(secret, handover as unknown as Json) });
-      if (res.status !== 413) break;
+      // A storage node that stops listening part-way (too big for it) can end the connection instead of answering.
+      try {
+        res = await fetch(`${storage.origin}/link/${linkToken(secret)}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: sealLink(secret, handover as unknown as Json) });
+      } catch (e) {
+        if (budget !== WeaveNode.linkBudgets.at(-1)) continue;
+        failed(`the storage node wasn't reached (${e instanceof Error ? e.message : String(e)})`);
+      }
+      if (res!.status !== 413) break;
     }
     // Too big before anything of the spaces is in it: say what is that big, which is what to look at.
     if (!res || res.status === 413) failed(`your account's own events are ${megabytes(fixed)}, more than this storage node takes in a link (${megabytes(res ? WeaveNode.linkBudgets.at(-1)! : WeaveNode.linkBudgets[0])})`);
@@ -1512,7 +1535,7 @@ export class WeaveNode implements Backend {
   /**
    * The newest of our spaces for a browser we link, sealed as they are, in `room` bytes: a space's control events
    * (who's in, its keys, its boards) whole or not at all, the spaces something happened in last first, then content
-   * newest first across those, within LINK_RECENT_BYTES. What isn't in it the browser takes from its storage node
+   * within LINK_RECENT_BYTES: each space's newest LINK_RECENT_EACH, then the newest across all of them. What isn't in it the browser takes from its storage node
    * afterwards, which reconciles only what's missing.
    */
   #recentForBrowser(room: number): Json[] {
@@ -1528,20 +1551,24 @@ export class WeaveNode implements Backend {
         if (stored.event.class === 'control') control.push(record.wire as unknown as Json);
         else if (!record.missing) content.push({ time: stored.event.time, wire: record.wire as unknown as Json });
       }
-      return { control, content, last, size: JSON.stringify(control).length + 1 };
+      return { control, content, last, size: sentBytes(JSON.stringify(control)) + 1 };
     });
     let left = room - 2;
     const recent: Json[] = [];
+    const newer = (a: { time: string }, b: { time: string }) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0);
+    const first: Array<{ time: string; wire: Json }> = [];
     const content: Array<{ time: string; wire: Json }> = [];
     for (const space of found.sort((a, b) => (a.last < b.last ? 1 : a.last > b.last ? -1 : 0))) {
       if (space.size > left) continue;
       left -= space.size;
       recent.push(...space.control);
-      content.push(...space.content);
+      space.content.sort(newer);
+      first.push(...space.content.slice(0, LINK_RECENT_EACH));
+      content.push(...space.content.slice(LINK_RECENT_EACH));
     }
     left = Math.min(left, LINK_RECENT_BYTES);
-    for (const item of content.sort((a, b) => (a.time < b.time ? 1 : a.time > b.time ? -1 : 0))) {
-      const size = JSON.stringify(item.wire).length + 1;
+    for (const item of [...first.sort(newer), ...content.sort(newer)]) {
+      const size = sentBytes(JSON.stringify(item.wire)) + 1;
       if (size > left) break;
       left -= size;
       recent.push(item.wire);

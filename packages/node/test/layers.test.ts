@@ -78,7 +78,9 @@ const MAY_USE_NODE = [
   'signin.ts',
   'spacestore.ts',
   'sqlitestore.ts',
+  'storageallowances.ts',
   'storagenode.ts',
+  'storagepaddle.ts',
   // Onboarding links' plans on a storage node: files of its own, like the node's invitations.
   'storageplans.ts',
   'storageserver.ts',
