@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { DhtSocket, HyperDHT } from 'hyperswarm';
 import { b64u, canonicalJson, isDid, publicKeyFromDid, sign, utf8, verify, type Did, type Json, type SigningIdentity } from '@weave/core';
-import { cameraInput, capture, DhtTransport, listCameras, serveViewer, StreamNode, StreamSource, streamKeys, synthetic, viewerUrl } from '@weave/stream';
+import { cameraInput, capture, DhtTransport, listCameras, listMicrophones, serveViewer, StreamNode, StreamSource, streamKeys, synthetic, viewerUrl } from '@weave/stream';
 
 /*
  * Live streams in a group (or a project): the streamer's picture reaches the
@@ -171,7 +171,7 @@ export class LiveStreams {
   // ---------------------------------------------------------------- the streamer
 
   /** Start streaming into a space: a test picture, or a camera (its ffmpeg input, DirectShow's name on Windows). */
-  async start(input: { space: string; name: string; camera?: string; bitrateKbps?: number; fanout?: number; synthetic?: boolean; channel?: string }): Promise<StreamInfo> {
+  async start(input: { space: string; name: string; camera?: string; microphone?: string; bitrateKbps?: number; fanout?: number; synthetic?: boolean; channel?: string }): Promise<StreamInfo> {
     const dht = this.#need();
     const id = randomUUID();
     const keys = streamKeys();
@@ -184,11 +184,11 @@ export class LiveStreams {
     const preview = await serveViewer(source);
     stream.key = source.address;
     stream.verify = (keys.verifying.export({ format: 'jwk' }) as { x: string }).x;
-    const camera = input.camera ? cameraInput(input.camera) : undefined;
+    const camera = input.camera ? cameraInput(input.camera, input.microphone) : undefined;
     let end: () => void;
     if (input.synthetic) end = synthetic(source, { bitrateKbps: input.bitrateKbps ?? 300 });
     else {
-      const ffmpeg = capture(source, { bitrateKbps: input.bitrateKbps ?? 2500, ...(camera ? { input: camera } : {}) });
+      const ffmpeg = capture(source, { bitrateKbps: input.bitrateKbps ?? 2500, ...(camera ? { input: camera, silent: !input.microphone } : {}) });
       ffmpeg.on('error', () => void this.stop(id).catch(() => {}));
       // A camera that can't be opened (or is taken away) ends the stream rather than leaving it silent.
       ffmpeg.on('exit', (code) => code && this.#hosting.has(id) && void this.stop(id).catch(() => {}));
@@ -229,6 +229,11 @@ export class LiveStreams {
   /** The cameras this computer can stream from. */
   cameras(): Promise<string[]> {
     return listCameras();
+  }
+
+  /** The microphones this computer can stream the sound of. */
+  microphones(): Promise<string[]> {
+    return listMicrophones();
   }
 
   // ---------------------------------------------------------------- the viewers

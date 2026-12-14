@@ -4921,7 +4921,7 @@ export class WeaveNode implements Backend {
   }
 
   /** Stream into a group or project: a test picture, or a camera (ffmpeg needed). Its members watch with watchStream. */
-  async startStream(input: { space: string; name: string; camera?: string; bitrateKbps?: number; synthetic?: boolean; channel?: string }): Promise<StreamInfo> {
+  async startStream(input: { space: string; name: string; camera?: string; microphone?: string; bitrateKbps?: number; synthetic?: boolean; channel?: string }): Promise<StreamInfo> {
     const space = this.#kernel.space(input.space);
     if (space.kind !== 'group' && space.kind !== 'project') throw new Error(`streams are for groups and projects; ${space.name} is a ${space.kind}`);
     return this.#streams.start({ ...input, space: space.id });
@@ -4930,6 +4930,11 @@ export class WeaveNode implements Backend {
   /** The cameras this computer can stream from (ffmpeg's names for them). */
   async cameras(): Promise<string[]> {
     return this.#streams.cameras();
+  }
+
+  /** The microphones this computer can stream the sound of. */
+  async microphones(): Promise<string[]> {
+    return this.#streams.microphones();
   }
 
   async stopStream(stream: string): Promise<void> {

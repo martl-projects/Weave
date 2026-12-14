@@ -65,10 +65,12 @@ const PAGE = `<!doctype html>
   body.embed .stats { gap: 8px; margin-top: 8px; }
   body.embed .stat { padding: 6px 10px; }
   body.embed .stat b { font-size: 18px; }
+  .sound { position: absolute; left: 12px; bottom: 12px; padding: 6px 12px; border: 0; border-radius: 6px; background: rgba(0,0,0,.65); color: #fff; font: inherit; cursor: pointer; }
+  .picture { position: relative; }
 </style></head>
 <body><main>
 <h1>Weave Live: Prototyp <span id="where" style="color:#999;font-weight:400"></span></h1>
-<video id="v" muted autoplay playsinline></video>
+<div class="picture"><video id="v" muted autoplay playsinline></video><button id="sound" class="sound" hidden>🔈</button></div>
 <div class="stats">
   <div class="stat"><b id="net">–</b><span>durch den Baum (ms)</span></div>
   <div class="stat"><b id="buf">–</b><span>Puffer im Player (ms)</span></div>
@@ -77,7 +79,16 @@ const PAGE = `<!doctype html>
 </div>
 </main>
 <script>
-if (new URLSearchParams(location.search).has('embed')) document.body.classList.add('embed');
+const params = new URLSearchParams(location.search);
+if (params.has('embed')) document.body.classList.add('embed');
+// Muted to start (a page may only play sound after a click); the button turns it on. Your own picture stays muted.
+const soundButton = document.getElementById('sound');
+if (!params.has('self')) {
+  soundButton.hidden = false;
+  const label = () => (soundButton.textContent = document.getElementById('v').muted ? '🔈 ' + (params.get('on') || 'Sound on') : '🔊');
+  label();
+  soundButton.onclick = () => { const v = document.getElementById('v'); v.muted = !v.muted; v.play().catch(() => {}); label(); };
+}
 const CODEC = ${JSON.stringify(CODEC)};
 const v = document.getElementById('v');
 const $ = (id) => document.getElementById(id);

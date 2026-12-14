@@ -17,15 +17,20 @@ export interface CaptureOptions {
   fragmentMs?: number;
   bitrateKbps?: number;
   fps?: number;
+  /** The input brings no sound (a camera without a microphone): silence goes in its place, so every stream has a sound track. */
+  silent?: boolean;
 }
 
-/** The codec a viewer's player is set up with (H.264 Constrained Baseline, level 3.1). */
-export const CODEC = 'video/mp4; codecs="avc1.42c01f"';
+/** The codecs a viewer's player is set up with: H.264 Constrained Baseline (level 3.1), and AAC-LC sound. */
+export const CODEC = 'video/mp4; codecs="avc1.42c01f,mp4a.40.2"';
 
 export function capture(source: StreamSource, options: CaptureOptions = {}): ChildProcess {
   const fps = options.fps ?? 30;
   const kbps = options.bitrateKbps ?? 2500;
-  const input = options.input ?? ['-re', '-f', 'lavfi', '-i', `testsrc2=size=1280x720:rate=${fps}`];
+  // The test picture comes with silence; so does an input without sound of its own. ffmpeg takes the one picture
+  // and the one sound there is, whichever input brings it.
+  const silence = ['-re', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono'];
+  const input = options.input ? [...options.input, ...(options.silent ? silence : [])] : ['-re', '-f', 'lavfi', '-i', `testsrc2=size=1280x720:rate=${fps}`, ...silence];
   // A camera gives what it gives: at most 720p, at the stream's frame rate (what the codec setup is for).
   const fit = options.input ? ['-vf', `scale=-2:'min(720,ih)',fps=${fps}`] : [];
   const ffmpeg = spawn(
@@ -38,7 +43,7 @@ export function capture(source: StreamSource, options: CaptureOptions = {}): Chi
       '-profile:v', 'baseline', '-level', '3.1', '-pix_fmt', 'yuv420p',
       '-g', String(fps), '-keyint_min', String(fps), '-sc_threshold', '0',
       '-b:v', `${kbps}k`, '-maxrate', `${kbps}k`, '-bufsize', `${Math.round(kbps / 4)}k`,
-      '-an',
+      '-c:a', 'aac', '-b:a', '96k', '-ar', '48000', '-ac', '1',
       '-f', 'mp4', '-movflags', 'empty_moov+default_base_moof', '-frag_duration', String((options.fragmentMs ?? 200) * 1000),
       'pipe:1',
     ],
@@ -72,11 +77,25 @@ export function listCameras(): Promise<string[]> {
   );
 }
 
-/** ffmpeg's input arguments for a camera, by the name listCameras gives. */
-export function cameraInput(name: string): string[] {
-  if (process.platform === 'win32') return ['-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${name}`];
-  if (process.platform === 'darwin') return ['-f', 'avfoundation', '-framerate', '30', '-i', name];
-  return ['-f', 'v4l2', '-i', name];
+/** The microphones ffmpeg can open on this computer (Windows and Mac; on Linux the default one is taken). */
+export function listMicrophones(): Promise<string[]> {
+  if (process.platform === 'linux') return Promise.resolve([]);
+  const args = process.platform === 'win32' ? ['-hide_banner', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'] : ['-hide_banner', '-f', 'avfoundation', '-list_devices', 'true', '-i', ''];
+  return new Promise((resolve) =>
+    execFile('ffmpeg', args, { timeout: 10_000, windowsHide: true }, (_error, stdout, stderr) => {
+      const text = `${stdout}${stderr}`;
+      if (process.platform === 'win32') return resolve([...text.matchAll(/"([^"]+)" \(audio\)/g)].map((m) => m[1]!));
+      const audio = text.split(/audio devices/i)[1] ?? '';
+      resolve([...audio.matchAll(/\[(\d+)\] (.+)/g)].map((m) => m[2]!.trim()));
+    }),
+  );
+}
+
+/** ffmpeg's input arguments for a camera and, if given, a microphone (by the names listCameras and listMicrophones give). */
+export function cameraInput(name: string, microphone?: string): string[] {
+  if (process.platform === 'win32') return ['-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${name}${microphone ? `:audio=${microphone}` : ''}`];
+  if (process.platform === 'darwin') return ['-f', 'avfoundation', '-framerate', '30', '-i', `${name}:${microphone ?? 'none'}`];
+  return ['-f', 'v4l2', '-i', name, ...(microphone ? ['-f', 'pulse', '-i', 'default'] : [])];
 }
 
 /** Without ffmpeg: chunks of the right size and rhythm, for tests and quick runs. */

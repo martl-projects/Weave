@@ -80,7 +80,7 @@ function StreamCard({ stream }: { stream: StreamInfo }) {
   if (stream.hosting)
     main = (
       <>
-        {stream.preview && <iframe className="stream-player" src={`${stream.preview}?embed`} title={stream.name} />}
+        {stream.preview && <iframe className="stream-player" src={`${stream.preview}?embed&self`} title={stream.name} />}
         <span>{t('stream.mine', { n: stream.audience?.watching ?? 0 })}</span>{' '}
         <AsyncButton onClick={() => attempt(() => api('stopStream', stream.id).then(bump))}>{t('stream.stop')}</AsyncButton>
       </>
@@ -95,7 +95,7 @@ function StreamCard({ stream }: { stream: StreamInfo }) {
   else if (stream.watching)
     main = (
       <>
-        <iframe className="stream-player" src={`${stream.watching.url}?embed`} title={stream.name} />
+        <iframe className="stream-player" src={`${stream.watching.url}?embed&on=${encodeURIComponent(t('stream.sound.on'))}`} title={stream.name} allow="autoplay" />
         <span className="small muted">{t('stream.depth', { depth: stream.watching.depth, name: host, feeding: stream.watching.feeding })}</span>{' '}
         <AsyncButton onClick={() => attempt(() => api('leaveStream', stream.id).then(bump))}>{t('stream.leave')}</AsyncButton>
       </>
@@ -130,11 +130,16 @@ export function StartStreamDialog({ space, channel, onClose }: { space: Pick<Spa
   const { data: cameras } = useApi(() => api<string[]>('cameras').catch(() => [] as string[]), []);
   const [camera, setCamera] = useState<string>();
   const chosen = camera ?? cameras?.[0] ?? '';
+  // Sound: the camera's own microphone if it has one, else the first; or none.
+  const { data: microphones } = useApi(() => api<string[]>('microphones').catch(() => [] as string[]), []);
+  const [microphone, setMicrophone] = useState<string>();
+  const ownMic = (microphones ?? []).find((m) => chosen && m.includes(chosen.trim())) ?? microphones?.[0];
+  const mic = microphone ?? ownMic ?? '';
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    const started = await attempt(() => api<StreamInfo>('startStream', { space: space.id, name: name.trim() || t('stream.start.name.placeholder'), ...(chosen ? { camera: chosen } : {}), ...(channel ? { channel } : {}) }), t('stream.started', { space: space.name }));
+    const started = await attempt(() => api<StreamInfo>('startStream', { space: space.id, name: name.trim() || t('stream.start.name.placeholder'), ...(chosen ? { camera: chosen, ...(mic ? { microphone: mic } : {}) } : {}), ...(channel ? { channel } : {}) }), t('stream.started', { space: space.name }));
     setBusy(false);
     if (started) {
       bump();
@@ -160,6 +165,19 @@ export function StartStreamDialog({ space, channel, onClose }: { space: Pick<Spa
           </select>
           {cameras && !cameras.length && <span className="small muted">{t('stream.start.camera.hint')}</span>}
         </label>
+        {chosen && (
+          <label>
+            {t('stream.start.microphone')}
+            <select value={mic} onChange={(e) => setMicrophone(e.target.value)} disabled={!microphones}>
+              {(microphones ?? []).map((m) => (
+                <option key={m} value={m}>
+                  {m.trim()}
+                </option>
+              ))}
+              <option value="">{t('stream.start.no.sound')}</option>
+            </select>
+          </label>
+        )}
         <div className="actions">
           <button type="submit" className="default" disabled={busy}>
             {t('stream.start.go')}
