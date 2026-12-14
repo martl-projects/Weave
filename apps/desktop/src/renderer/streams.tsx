@@ -80,6 +80,7 @@ function StreamCard({ stream }: { stream: StreamInfo }) {
   if (stream.hosting)
     main = (
       <>
+        {stream.preview && <iframe className="stream-player" src={`${stream.preview}?embed`} title={stream.name} />}
         <span>{t('stream.mine', { n: stream.audience?.watching ?? 0 })}</span>{' '}
         <AsyncButton onClick={() => attempt(() => api('stopStream', stream.id).then(bump))}>{t('stream.stop')}</AsyncButton>
       </>
@@ -125,12 +126,15 @@ function StreamCard({ stream }: { stream: StreamInfo }) {
 export function StartStreamDialog({ space, channel, onClose }: { space: Pick<SpaceInfo, 'id' | 'name'>; channel?: string; onClose(): void }) {
   const { t } = useTexts();
   const [name, setName] = useState('');
-  const [camera, setCamera] = useState('');
+  // The cameras here; the first is picked, a test picture is the other choice ('' below).
+  const { data: cameras } = useApi(() => api<string[]>('cameras').catch(() => [] as string[]), []);
+  const [camera, setCamera] = useState<string>();
+  const chosen = camera ?? cameras?.[0] ?? '';
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    const started = await attempt(() => api<StreamInfo>('startStream', { space: space.id, name: name.trim() || t('stream.start.name.placeholder'), ...(camera.trim() ? { camera: camera.trim() } : {}), ...(channel ? { channel } : {}) }), t('stream.started', { space: space.name }));
+    const started = await attempt(() => api<StreamInfo>('startStream', { space: space.id, name: name.trim() || t('stream.start.name.placeholder'), ...(chosen ? { camera: chosen } : {}), ...(channel ? { channel } : {}) }), t('stream.started', { space: space.name }));
     setBusy(false);
     if (started) {
       bump();
@@ -146,8 +150,15 @@ export function StartStreamDialog({ space, channel, onClose }: { space: Pick<Spa
         </label>
         <label>
           {t('stream.start.camera')}
-          <input value={camera} onChange={(e) => setCamera(e.target.value)} maxLength={200} />
-          <span className="small muted">{t('stream.start.camera.hint')}</span>
+          <select value={chosen} onChange={(e) => setCamera(e.target.value)} disabled={!cameras}>
+            {(cameras ?? []).map((c) => (
+              <option key={c} value={c}>
+                {c.trim()}
+              </option>
+            ))}
+            <option value="">{t('stream.start.test')}</option>
+          </select>
+          {cameras && !cameras.length && <span className="small muted">{t('stream.start.camera.hint')}</span>}
         </label>
         <div className="actions">
           <button type="submit" className="default" disabled={busy}>

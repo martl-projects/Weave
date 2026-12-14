@@ -2851,6 +2851,8 @@ export interface Backend {
   /** Stream into a group or project: a test picture, or a camera through ffmpeg. Only its members can watch. */
   startStream(input: { space: string; name: string; camera?: string; bitrateKbps?: number; channel?: string }): Promise<StreamInfo>;
   stopStream(stream: string): Promise<void>;
+  /** The cameras this computer can stream from (ffmpeg's names for them). */
+  cameras(): Promise<string[]>;
   /** Watch a stream: watching.url is the page to open; this computer passes the picture on to up to 4 others. */
   watchStream(stream: string): Promise<StreamInfo>;
   leaveStream(stream: string): Promise<void>;
@@ -3012,7 +3014,7 @@ export const RPC_METHODS: readonly RpcMethod[] = [
   'showPosts', 'mentions', 'followClaudeCode', 'claudeCode', 'sessions', 'activeSessions', 'session', 'focusedSession', 'workOn', 'doneWith', 'restack', 'workTarget', 'expectSession', 'rememberFolder', 'folders', 'setSessionRole', 'workers', 'hideSession', 'unhideSessions', 'assign', 'nameSession',
   'desk', 'deskFolder', 'setupDesk', 'routines', 'setRoutine', 'removeRoutine', 'runRoutine',
   'projectApp', 'publishApp', 'releaseApp', 'releaseService', 'appReleases', 'artifactLines', 'artifactReleases', 'releaseArtifact', 'publishArtifact', 'websiteEnv', 'updateCheck', 'updateFetch', 'updateState', 'updateReady', 'updateSettings', 'reach', 'setReach', 'heldAt', 'holdAt', 'stopHolding', 'preferences', 'setPreferences', 'websites', 'closeWebsite', 'visitWebsite', 'websitePass', 'leaveWebsite', 'websiteChat', 'sayOnWebsite',
-  'streams', 'startStream', 'stopStream', 'watchStream', 'leaveStream',
+  'streams', 'startStream', 'stopStream', 'watchStream', 'leaveStream', 'cameras',
   'createTier', 'setTier', 'gumroad', 'connectGumroad', 'disconnectGumroad', 'sellTierOnGumroad', 'tiers', 'requestMembership', 'membershipRequests', 'grantMembership', 'declineMembership', 'memberships',
   'createBadgeSeries', 'setBadgeSeries', 'badgeSeries', 'giveBadge', 'publishBadgeNote', 'badges', 'transferBadge',
   'marks', 'markServices', 'addMarks', 'removeMarks', 'setOfficial', 'hints', 'hintServices', 'addHints', 'setHints', 'removeHints', 'seen',

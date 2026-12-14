@@ -289,6 +289,8 @@ export class StreamSource extends StreamNode {
     const bytes = Buffer.from(sealChunk(chunk, this.keys));
     this.forward(bytes, flags);
     this.emit('chunk', { seq: chunk.seq, t0, flags, at: t0, depth: 0 });
+    // The streamer's own picture, for its preview.
+    this.emit('media', chunk);
     return chunk;
   }
 }

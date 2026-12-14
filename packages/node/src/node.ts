@@ -4927,6 +4927,11 @@ export class WeaveNode implements Backend {
     return this.#streams.start({ ...input, space: space.id });
   }
 
+  /** The cameras this computer can stream from (ffmpeg's names for them). */
+  async cameras(): Promise<string[]> {
+    return this.#streams.cameras();
+  }
+
   async stopStream(stream: string): Promise<void> {
     await this.#streams.stop(stream);
   }

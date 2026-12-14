@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { DhtSocket, HyperDHT } from 'hyperswarm';
 import { b64u, canonicalJson, isDid, publicKeyFromDid, sign, utf8, verify, type Did, type Json, type SigningIdentity } from '@weave/core';
-import { capture, DhtTransport, serveViewer, StreamNode, StreamSource, streamKeys, synthetic, viewerUrl } from '@weave/stream';
+import { cameraInput, capture, DhtTransport, listCameras, serveViewer, StreamNode, StreamSource, streamKeys, synthetic, viewerUrl } from '@weave/stream';
 
 /*
  * Live streams in a group (or a project): the streamer's picture reaches the
@@ -52,6 +52,8 @@ export interface StreamInfo {
   watching?: { url: string; depth: number; feeding: number; behindMs?: number };
   /** Streaming: how many this computer feeds directly, and how many watch in all. */
   audience?: { direct: number; watching: number };
+  /** Streaming: the page with your own picture, as the others see it. */
+  preview?: string;
 }
 
 const text = (v: unknown, max: number): string => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -111,6 +113,9 @@ interface Hosting {
   source: StreamSource;
   /** Ends what feeds it (ffmpeg, or the stand-in chunks of tests). */
   end: () => void;
+  /** The streamer's own picture, on this computer. */
+  preview: Server;
+  previewUrl: string;
   transport: DhtTransport;
 }
 
@@ -151,7 +156,7 @@ export class LiveStreams {
       mine: s.host === this.#host.signer().author,
       hosting: !!hosting,
       ...(watching ? { watching: { url: watching.url, depth: watching.node.depth, feeding: watching.node.childCount, ...(watching.behindMs !== undefined ? { behindMs: watching.behindMs } : {}) } } : {}),
-      ...(hosting ? { audience: { direct: hosting.source.childCount, watching: hosting.source.depths().size - 1 } } : {}),
+      ...(hosting ? { audience: { direct: hosting.source.childCount, watching: hosting.source.depths().size - 1 }, preview: hosting.previewUrl } : {}),
     };
   }
 
@@ -175,17 +180,21 @@ export class LiveStreams {
     const source = new StreamSource(keys, { fanout: input.fanout ?? 4, transport, admit: (proof, link) => this.#admit(stream, proof, link) });
     await source.start();
     source.on('audience', () => this.#host.changed());
+    // Its own picture on a page of this computer, listening before the first chunk (the codec setup) comes.
+    const preview = await serveViewer(source);
     stream.key = source.address;
     stream.verify = (keys.verifying.export({ format: 'jwk' }) as { x: string }).x;
-    const camera = input.camera ? (process.platform === 'win32' ? ['-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${input.camera}`] : ['-f', 'v4l2', '-i', input.camera]) : undefined;
+    const camera = input.camera ? cameraInput(input.camera) : undefined;
     let end: () => void;
     if (input.synthetic) end = synthetic(source, { bitrateKbps: input.bitrateKbps ?? 300 });
     else {
       const ffmpeg = capture(source, { bitrateKbps: input.bitrateKbps ?? 2500, ...(camera ? { input: camera } : {}) });
       ffmpeg.on('error', () => void this.stop(id).catch(() => {}));
+      // A camera that can't be opened (or is taken away) ends the stream rather than leaving it silent.
+      ffmpeg.on('exit', (code) => code && this.#hosting.has(id) && void this.stop(id).catch(() => {}));
       end = () => void ffmpeg.kill();
     }
-    this.#hosting.set(id, { stream, source, end, transport });
+    this.#hosting.set(id, { stream, source, end, transport, preview, previewUrl: viewerUrl(preview) });
     this.#host.announce(input.space, { stream: id, name: stream.name, key: stream.key, verify: stream.verify, secret: stream.secret, device: this.#host.signer().did, open: true });
     // In the chat as a message carrying the stream: Weave shows it as the stream's card, to watch right there.
     await this.#host.tell(input.space, id, `🔴 ${stream.name}`, input.channel);
@@ -205,6 +214,7 @@ export class LiveStreams {
     }
     this.#hosting.delete(id);
     hosting.end();
+    hosting.preview.close();
     await hosting.source.close();
     this.#host.announce(hosting.stream.space, { stream: id, open: false });
     this.#host.changed();
@@ -214,6 +224,11 @@ export class LiveStreams {
   endLeftOver(): void {
     const me = this.#host.signer();
     for (const s of this.#host.streams()) if (s.open && s.host === me.author && s.device === me.did && !this.#hosting.has(s.id)) this.#host.announce(s.space, { stream: s.id, open: false });
+  }
+
+  /** The cameras this computer can stream from. */
+  cameras(): Promise<string[]> {
+    return listCameras();
   }
 
   // ---------------------------------------------------------------- the viewers
