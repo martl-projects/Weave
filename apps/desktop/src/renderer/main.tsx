@@ -17,6 +17,7 @@ import { AgentAsks, AgentsOffer } from './agents.tsx';
 import { PhoneConnecting, PhoneNotConnected, PhonePairing } from './phones.tsx';
 import { BackupPost, HomeFeed } from './home.tsx';
 import { ProjectAvailableView, ProjectLiveView, ProjectServicesView } from './websites.tsx';
+import { GroupLiveView } from './streams.tsx';
 import { serviceIcon } from './addservice.tsx';
 import { CatalogView } from './catalog.tsx';
 import { BoardAgentsSwitch, LensFullscreenButton, LensSwitch, LensView, useLensChoice } from './lens.tsx';
@@ -193,6 +194,7 @@ function TreeSpace({ space, route, waiting }: { space: SpaceInfo; route: string[
           {space.kind === 'project' && !bridge.web && !bridge.ownPhone && <TreeLink depth={1} href={`${base}/routines`} icon="clock" label={t('nav.routines')} on={view === 'routines'} />}
           {space.kind === 'project' && <TreeLink depth={1} href={`${base}/settings`} icon="gear" label={t('nav.settings')} on={view === 'settings'} badge={waiting} />}
           {space.kind === 'community' && <TreeLink depth={1} href={`${base}/about`} icon="gear" label={t('nav.about')} on={view === 'about'} />}
+          {space.kind === 'group' && <TreeLink depth={1} href={`${base}/live`} icon="megaphone" label={t('nav.live')} on={view === 'live'} />}
           {space.kind === 'group' && <TreeLink depth={1} href={`${base}/settings`} icon="gear" label={t('nav.settings')} on={view === 'settings'} />}
         </>
       )}
@@ -567,6 +569,8 @@ function SpaceScreen({ space, spaces, route, me, waiting, open, bars }: { space:
   if (view === 'catalog') {
     // Groups: their founder lists; projects and communities: their maintainers and moderators.
     body = <CatalogView space={space} maintainer={!!info?.maintainer || (space.kind === 'group' && space.founder === me.did)} />;
+  } else if (space.kind === 'group' && view === 'live') {
+    body = <GroupLiveView space={space} />;
   } else if (space.kind === 'group' && view === 'settings') {
     body = <GroupSettings group={space} members={list} meDid={me.did} />;
   } else if (space.kind === 'group' && view !== 'b') {

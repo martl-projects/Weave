@@ -1903,6 +1903,8 @@ export class WeaveNode implements Backend {
     await Promise.all(this.topics.map((topic) => this.#swarm!.join(topic, { announce: !this.#looksOnly(topic) })));
     // Reopen the rooms we host that are still open (their keys come from our own secret).
     for (const { room } of this.#website.allRooms()) if (room.open && this.#website.hostedHere(room)) await this.#live.host(room).catch(() => {});
+    // A stream this device was streaming when it stopped is over: say so (the picture came from here alone).
+    this.#streams.endLeftOver();
     await this.#remote.start().catch((error: Error) => console.error(`weave: phones can't connect: ${error.message}`));
     this.announceKem();
   }

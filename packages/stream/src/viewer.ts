@@ -58,6 +58,13 @@ const PAGE = `<!doctype html>
   .stat b { display: block; font-size: 24px; font-variant-numeric: tabular-nums; }
   .stat span { color: #999; font-size: 13px; }
   h1 { font-size: 18px; font-weight: 600; }
+  /* Inside Weave's page (?embed): just the picture and the numbers. */
+  body.embed { background: transparent; overflow: hidden; }
+  body.embed main { margin: 0; padding: 0; max-width: none; }
+  body.embed h1 { display: none; }
+  body.embed .stats { gap: 8px; margin-top: 8px; }
+  body.embed .stat { padding: 6px 10px; }
+  body.embed .stat b { font-size: 18px; }
 </style></head>
 <body><main>
 <h1>Weave Live: Prototyp <span id="where" style="color:#999;font-weight:400"></span></h1>
@@ -70,6 +77,7 @@ const PAGE = `<!doctype html>
 </div>
 </main>
 <script>
+if (new URLSearchParams(location.search).has('embed')) document.body.classList.add('embed');
 const CODEC = ${JSON.stringify(CODEC)};
 const v = document.getElementById('v');
 const $ = (id) => document.getElementById(id);

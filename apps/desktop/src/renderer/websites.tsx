@@ -10,6 +10,7 @@ import { ask, attempt, AsyncButton, Avatar, Modal, toast } from './ui.tsx';
 import { ShowsSection, useShowForm } from './shows.tsx';
 import { usePayments } from './treasury.tsx';
 import { Page } from './views.tsx';
+import { StreamsSection } from './streams.tsx';
 import { ActionScopes, askAndWait, contractText, OriginBadge, lowerFirst, onlyAWebsite, OriginText, ServiceCard, KeptSettingsDialog, ShippedUpdate, whoLabel, type ScopedAction } from './services.tsx';
 import { serviceIcon, ServiceCatalog } from './addservice.tsx';
 import { HandDialog, platformName } from './keyvaults.tsx';
@@ -1403,6 +1404,7 @@ export function ProjectLiveView({ project, members, meDid }: { project: SpaceInf
           <HostedStatus hosted={(services ?? []).flatMap((s) => s.websites ?? []).find((r) => r.id === room.id)} />
         </div>
       ))}
+      <StreamsSection space={project} />
       <ShowsSection rooms={rooms ?? []} shows={shows ?? []} members={members} />
       {opening && host && <OpenWebsiteDialog project={project} service={host.name} away={host.node?.name} members={members} meDid={meDid} groups={info?.groups ?? []} shows={shows ?? []} onClose={() => setOpening(false)} />}
     </Page>

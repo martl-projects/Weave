@@ -248,6 +248,7 @@ export class StreamSource extends StreamNode {
         node.parent = candidate.id;
         this.setDepth(id, candidate.depth + 1);
         link.write(control({ type: 'place', parent: { id: candidate.id, address: candidate.address }, depth: node.depth }));
+        this.emit('audience');
         return;
       }
       queue.push(...[...candidate.children].filter((c) => !mine.has(c) && this.placed.has(c)));
@@ -273,6 +274,7 @@ export class StreamSource extends StreamNode {
     if (!node) return;
     if (node.parent) this.placed.get(node.parent)?.children.delete(id);
     this.placed.delete(id);
+    this.emit('audience');
     // Its children find out from their broken connection and ask again.
   }
 

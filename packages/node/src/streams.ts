@@ -13,6 +13,7 @@ import { capture, DhtTransport, serveViewer, StreamNode, StreamSource, streamKey
  *     key:    the DHT public key (hex) the streamer's node takes joiners at
  *     verify: the streamer's stream signing key (Ed25519, base64url): every chunk is checked against it
  *     secret: the stream key (base64url): chunks are sealed with it, relays pass them on unopened
+ *     device: the device streaming it (its key): when that device comes back it ends streams it left running
  *     open: false ends it; only the streamer changes a stream
  *
  * Every connection in the tree starts with a proof: who this is, signed by
@@ -31,6 +32,7 @@ export interface Stream {
   key: string;
   verify: string;
   secret: string;
+  device?: string;
   open: boolean;
   time: string;
 }
@@ -42,6 +44,8 @@ export interface StreamInfo {
   host: { did: Did; name?: string };
   open: boolean;
   time: string;
+  /** Yours (you may end it from any of your devices). */
+  mine: boolean;
   /** This computer streams it. */
   hosting: boolean;
   /** This computer watches it: where to open it, and how deep in the tree. */
@@ -69,7 +73,8 @@ export function streamsOf(space: string, entries: Array<{ event: { author: Did; 
     const verifyKey = text(b.verify, 64);
     const secret = text(b.secret, 64);
     if (!/^[0-9a-f]{64}$/.test(key) || !verifyKey || !secret) continue;
-    streams.set(id, { id, space, host: e.event.author, name: text(b.name, 80) || 'Live', key, verify: verifyKey, secret, open: true, time: e.event.time });
+    const device = isDid(b.device) ? b.device : undefined;
+    streams.set(id, { id, space, host: e.event.author, name: text(b.name, 80) || 'Live', key, verify: verifyKey, secret, ...(device ? { device } : {}), open: true, time: e.event.time });
   }
   return [...streams.values()];
 }
@@ -141,6 +146,7 @@ export class LiveStreams {
       host: { did: s.host, name: this.#host.nameOf(s.host) },
       open: s.open,
       time: s.time,
+      mine: s.host === this.#host.signer().author,
       hosting: !!hosting,
       ...(watching ? { watching: { url: watching.url, depth: watching.node.depth, feeding: watching.node.childCount, ...(watching.behindMs !== undefined ? { behindMs: watching.behindMs } : {}) } } : {}),
       ...(hosting ? { audience: { direct: hosting.source.childCount, watching: hosting.source.depths().size - 1 } } : {}),
@@ -166,6 +172,7 @@ export class LiveStreams {
     const stream: Stream = { id, space: input.space, host: this.#host.signer().author, name: input.name.slice(0, 80) || 'Live', key: '', verify: '', secret: b64u.encode(keys.key), open: true, time: new Date().toISOString() };
     const source = new StreamSource(keys, { fanout: input.fanout ?? 4, transport, admit: (proof, link) => this.#admit(stream, proof, link) });
     await source.start();
+    source.on('audience', () => this.#host.changed());
     stream.key = source.address;
     stream.verify = (keys.verifying.export({ format: 'jwk' }) as { x: string }).x;
     const camera = input.camera ? (process.platform === 'win32' ? ['-f', 'dshow', '-rtbufsize', '64M', '-i', `video=${input.camera}`] : ['-f', 'v4l2', '-i', input.camera]) : undefined;
@@ -177,7 +184,7 @@ export class LiveStreams {
       end = () => void ffmpeg.kill();
     }
     this.#hosting.set(id, { stream, source, end, transport });
-    this.#host.announce(input.space, { stream: id, name: stream.name, key: stream.key, verify: stream.verify, secret: stream.secret, open: true });
+    this.#host.announce(input.space, { stream: id, name: stream.name, key: stream.key, verify: stream.verify, secret: stream.secret, device: this.#host.signer().did, open: true });
     this.#host.changed();
     return this.#info(stream);
   }
@@ -185,12 +192,24 @@ export class LiveStreams {
   async stop(ref: string): Promise<void> {
     const id = this.#hosting.has(ref) ? ref : this.#find(ref).id;
     const hosting = this.#hosting.get(id);
-    if (!hosting) throw new Error("that stream isn't yours, or isn't streaming from this computer");
+    if (!hosting) {
+      // Yours, but not streaming from here (this computer stopped, say): ended all the same.
+      const stream = this.#find(id);
+      if (stream.host !== this.#host.signer().author) throw new Error("that stream isn't yours");
+      this.#host.announce(stream.space, { stream: id, open: false });
+      return this.#host.changed();
+    }
     this.#hosting.delete(id);
     hosting.end();
     await hosting.source.close();
     this.#host.announce(hosting.stream.space, { stream: id, open: false });
     this.#host.changed();
+  }
+
+  /** Streams this device announced and isn't streaming any more (it stopped without ending them): ended. */
+  endLeftOver(): void {
+    const me = this.#host.signer();
+    for (const s of this.#host.streams()) if (s.open && s.host === me.author && s.device === me.did && !this.#hosting.has(s.id)) this.#host.announce(s.space, { stream: s.id, open: false });
   }
 
   // ---------------------------------------------------------------- the viewers
