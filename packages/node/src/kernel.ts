@@ -2068,9 +2068,9 @@ export class Kernel {
    * Announce something live in a project's chat (#general): a website opened, a version offered. A message like any
    * (its text says it), carrying what it's about, so Weave shows it as a card that knows whether it's still on.
    */
-  async announce(project: string, announce: { kind: 'website' | 'release'; id: string }, text: string): Promise<void> {
+  async announce(project: string, announce: { kind: 'website' | 'release' | 'stream'; id: string }, text: string, channel?: string): Promise<void> {
     try {
-      await this.node.publish({ kind: KIND_MSG, body: { text, announce }, space: project });
+      await this.node.publish({ kind: KIND_MSG, body: { text, announce, ...(channel ? { channel } : {}) }, space: project });
     } catch (error) {
       console.error(`weave: couldn't announce it: ${(error as Error).message}`);
     }

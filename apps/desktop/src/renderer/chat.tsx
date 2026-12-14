@@ -1,3 +1,4 @@
+import { createPortal } from 'react-dom';
 import data from '@emoji-mart/data';
 import { AuthorAvatar } from './avatar.tsx';
 import { useVirtualizer } from '@tanstack/react-virtual';
@@ -7,7 +8,7 @@ import type { Actor, MemberInfo, MessageInfo, SpaceInfo } from '@weave/node/clie
 import type { Attachment } from '@weave/core';
 import { TEXT_LIMITS } from '@weave/core/limits';
 import { CharCount } from './editor.tsx';
-import { api, clock, dayLabel, loadBlobImages, markSeen, plain, renderMarkdown, shortDid, useApi, useStickToBottom } from './lib.ts';
+import { api, bridge, clock, dayLabel, loadBlobImages, markSeen, plain, renderMarkdown, shortDid, useApi, useStickToBottom } from './lib.ts';
 import { Icon } from './icons.tsx';
 import { ask, attempt, Avatar, loadEmbeds, toast } from './ui.tsx';
 import { Marks } from './marks.tsx';
@@ -17,6 +18,7 @@ import { AttachedChip, AttachmentView, fileLine, isImage, MAX_LARGE, playable, u
 import { pastedFile } from './paste.ts';
 import { t, useTexts } from './texts.tsx';
 import { sendWidget, WidgetMessage, WidgetPicker } from './widgets.tsx';
+import { StartStreamDialog } from './streams.tsx';
 
 const QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '👀', '✅'];
 
@@ -219,7 +221,7 @@ function Composer({
   const [uploading, setUploading] = useState(false);
   const [progress, setProgress] = useState<number>();
   // The + menu: a file or image, or a mini-app (a widget) sent into this chat.
-  const [adding, setAdding] = useState<'menu' | 'widget'>();
+  const [adding, setAdding] = useState<'menu' | 'widget' | 'stream'>();
   useEffect(() => {
     if (adding !== 'menu') return;
     const close = (e: MouseEvent) => !(e.target as Element).closest?.('.attach-menu, .attach-btn') && setAdding(undefined);
@@ -375,8 +377,15 @@ function Composer({
           <button role="menuitem" onClick={() => setAdding('widget')}>
             <Icon name="zap" /> {t('msg.attach.widget')}
           </button>
+          {!post && (space.kind === 'group' || space.kind === 'project') && !bridge.web && (
+            <button role="menuitem" onClick={() => setAdding('stream')}>
+              <Icon name="megaphone" /> {t('msg.attach.stream')}
+            </button>
+          )}
         </div>
       )}
+      {/* Over the whole window, as a widget's large view: a chat's rows are moved by transforms that would hold it inside. */}
+      {adding === 'stream' && createPortal(<StartStreamDialog space={space} channel={channel} onClose={() => setAdding(undefined)} />, document.body)}
       {adding === 'widget' && (
         <WidgetPicker
           onClose={() => setAdding(undefined)}

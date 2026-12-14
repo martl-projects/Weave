@@ -84,6 +84,9 @@ describe('live streams in a group', () => {
 
     const forLena = await until(async () => (await lena.streams('Familie')).find((s) => s.id === started.id));
     expect(forLena.host.did).toBe(martin.identity.author);
+    // It came into the group's chat as a message carrying the stream: Weave shows it there as the stream's card.
+    const said = await lena.messages('Familie');
+    expect(said.some((m) => m.announce?.kind === 'stream' && m.announce.id === started.id)).toBe(true);
     const watching = await lena.watchStream(forLena.id);
     expect(watching.watching?.depth).toBe(1);
     expect(await firstBytes(watching.watching!.url)).toBeGreaterThan(0);

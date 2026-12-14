@@ -2141,6 +2141,8 @@
     "stream.watch": "Watch",
     "stream.leave": "Stop watching",
     "stream.stop": "End stream",
+    "msg.attach.stream": "Live stream",
+    "stream.ended": "This stream is over.",
     "stream.mine.elsewhere": "Yours, not streaming from this computer",
     "stream.depth": "{depth, plural, one {# hop} other {# hops}} from {name} · you pass it on to {feeding}",
     "stream.web": "Watching works in the desktop app for now.",

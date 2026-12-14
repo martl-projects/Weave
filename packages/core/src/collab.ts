@@ -134,15 +134,15 @@ export interface MessageWidget {
   height: number;
 }
 
-/** What a message announces: a website (its id, or the service hosting it) or a released version (its artifact id). */
+/** What a message announces: a website (its id, or the service hosting it), a released version (its artifact id) or a live stream (its id). */
 export interface Announce {
-  kind: 'website' | 'release';
+  kind: 'website' | 'release' | 'stream';
   id: string;
 }
 
 const announceOf = (body: Json): Announce | undefined => {
   const a = field(body, 'announce') as Record<string, unknown> | undefined;
-  return a && (a.kind === 'website' || a.kind === 'release') && typeof a.id === 'string' && a.id.length <= 200 ? { kind: a.kind, id: a.id } : undefined;
+  return a && (a.kind === 'website' || a.kind === 'release' || a.kind === 'stream') && typeof a.id === 'string' && a.id.length <= 200 ? { kind: a.kind, id: a.id } : undefined;
 };
 
 export interface Channel {

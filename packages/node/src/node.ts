@@ -412,6 +412,7 @@ export class WeaveNode implements Backend {
       const stored = this.#spaces.get(space);
       if (stored) this.replica.write(this.identity, sealFor(this.#managed.cipher(stored), { kind: KIND_STREAM, body }));
     },
+    tell: (space, stream, text, channel) => this.#kernel.announce(space, { kind: 'stream', id: stream }, text, channel),
     streams: () => [...this.#spaces.values()].filter((s) => s.kind === 'group' || s.kind === 'project').flatMap((s) => streamsOf(s.id, this.#kernel.entries(s))),
     nameOf: (did) => this.nameOf(did),
     changed: () => this.#emitLive(),
@@ -4920,7 +4921,7 @@ export class WeaveNode implements Backend {
   }
 
   /** Stream into a group or project: a test picture, or a camera (ffmpeg needed). Its members watch with watchStream. */
-  async startStream(input: { space: string; name: string; camera?: string; bitrateKbps?: number; synthetic?: boolean }): Promise<StreamInfo> {
+  async startStream(input: { space: string; name: string; camera?: string; bitrateKbps?: number; synthetic?: boolean; channel?: string }): Promise<StreamInfo> {
     const space = this.#kernel.space(input.space);
     if (space.kind !== 'group' && space.kind !== 'project') throw new Error(`streams are for groups and projects; ${space.name} is a ${space.kind}`);
     return this.#streams.start({ ...input, space: space.id });

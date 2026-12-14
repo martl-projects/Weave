@@ -64,6 +64,15 @@ function StreamList({ space, empty = false }: { space: SpaceInfo; empty?: boolea
   );
 }
 
+/** Under a chat message that started a stream: the stream itself, to watch right there, or that it's over. */
+export function ChatStreamCard({ space, id }: { space: Pick<SpaceInfo, 'id'>; id: string }) {
+  const { t } = useTexts();
+  const { data: streams } = useApi(() => api<StreamInfo[]>('streams', space.id).catch(() => [] as StreamInfo[]), [space.id, id]);
+  if (!streams) return null;
+  const stream = streams.find((s) => s.id === id);
+  return stream?.open ? <StreamCard stream={stream} /> : <p className="small muted">{t('stream.ended')}</p>;
+}
+
 function StreamCard({ stream }: { stream: StreamInfo }) {
   const { t } = useTexts();
   const host = stream.host.name ?? shortDid(stream.host.did);
@@ -112,7 +121,8 @@ function StreamCard({ stream }: { stream: StreamInfo }) {
   );
 }
 
-function StartStreamDialog({ space, onClose }: { space: SpaceInfo; onClose(): void }) {
+/** Start a stream in a space; from a chat, its card goes into that channel. */
+export function StartStreamDialog({ space, channel, onClose }: { space: Pick<SpaceInfo, 'id' | 'name'>; channel?: string; onClose(): void }) {
   const { t } = useTexts();
   const [name, setName] = useState('');
   const [camera, setCamera] = useState('');
@@ -120,7 +130,7 @@ function StartStreamDialog({ space, onClose }: { space: SpaceInfo; onClose(): vo
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    const started = await attempt(() => api<StreamInfo>('startStream', { space: space.id, name: name.trim() || t('stream.start.name.placeholder'), ...(camera.trim() ? { camera: camera.trim() } : {}) }), t('stream.started', { space: space.name }));
+    const started = await attempt(() => api<StreamInfo>('startStream', { space: space.id, name: name.trim() || t('stream.start.name.placeholder'), ...(camera.trim() ? { camera: camera.trim() } : {}), ...(channel ? { channel } : {}) }), t('stream.started', { space: space.name }));
     setBusy(false);
     if (started) {
       bump();

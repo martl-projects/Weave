@@ -98,6 +98,8 @@ export interface StreamsHost {
   member(space: string, person: Did): boolean;
   /** Write a stream announcement into a space, sealed for its members. */
   announce(space: string, body: Json): void;
+  /** Say in a chat of the space that a stream started: a message that shows as the stream's card. */
+  tell(space: string, stream: string, text: string, channel?: string): Promise<void>;
   /** The streams this node can read, in all its spaces. */
   streams(): Stream[];
   nameOf(did: Did): string | undefined;
@@ -164,7 +166,7 @@ export class LiveStreams {
   // ---------------------------------------------------------------- the streamer
 
   /** Start streaming into a space: a test picture, or a camera (its ffmpeg input, DirectShow's name on Windows). */
-  async start(input: { space: string; name: string; camera?: string; bitrateKbps?: number; fanout?: number; synthetic?: boolean }): Promise<StreamInfo> {
+  async start(input: { space: string; name: string; camera?: string; bitrateKbps?: number; fanout?: number; synthetic?: boolean; channel?: string }): Promise<StreamInfo> {
     const dht = this.#need();
     const id = randomUUID();
     const keys = streamKeys();
@@ -185,6 +187,8 @@ export class LiveStreams {
     }
     this.#hosting.set(id, { stream, source, end, transport });
     this.#host.announce(input.space, { stream: id, name: stream.name, key: stream.key, verify: stream.verify, secret: stream.secret, device: this.#host.signer().did, open: true });
+    // In the chat as a message carrying the stream: Weave shows it as the stream's card, to watch right there.
+    await this.#host.tell(input.space, id, `🔴 ${stream.name}`, input.channel);
     this.#host.changed();
     return this.#info(stream);
   }

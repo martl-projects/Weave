@@ -2141,6 +2141,8 @@
     "stream.watch": "Zuschauen",
     "stream.leave": "Nicht mehr zuschauen",
     "stream.stop": "Stream beenden",
+    "msg.attach.stream": "Live-Stream",
+    "stream.ended": "Dieser Stream ist vorbei.",
     "stream.mine.elsewhere": "Deiner, läuft nicht von diesem Computer",
     "stream.depth": "{depth, plural, one {# Schritt} other {# Schritte}} von {name} entfernt · du gibst ihn an {feeding} weiter",
     "stream.web": "Zuschauen geht vorerst in der Desktop-App.",

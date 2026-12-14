@@ -2,12 +2,19 @@ import type { ArtifactInfo, MessageInfo, SpaceInfo, WebsiteInfo } from '@weave/n
 import { api, navigate, useApi } from './lib.ts';
 import { ItemList } from './lists.tsx';
 import { useTexts } from './texts.tsx';
+import { ChatStreamCard } from './streams.tsx';
 
 /**
  * Under a message that announces something live (a website opened, a version offered): what it is now, as one row of
  * a list, with its button. It asks itself whether it's still on, so an announcement never points at what's gone.
  */
 export function AnnounceCard({ space, announce }: { space: Pick<SpaceInfo, 'id' | 'kind'>; announce: NonNullable<MessageInfo['announce']> }) {
+  const { t } = useTexts();
+  if (announce.kind === 'stream') return <ChatStreamCard space={space} id={announce.id} />;
+  return <ProjectAnnounceCard space={space} announce={announce} />;
+}
+
+function ProjectAnnounceCard({ space, announce }: { space: Pick<SpaceInfo, 'id' | 'kind'>; announce: NonNullable<MessageInfo['announce']> }) {
   const { t } = useTexts();
   const website = announce.kind === 'website';
   const { data: rooms } = useApi(() => (website ? api<WebsiteInfo[]>('websites', space.id) : Promise.resolve([] as WebsiteInfo[])).catch(() => [] as WebsiteInfo[]), [space.id, announce.id]);

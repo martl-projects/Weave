@@ -2095,7 +2095,7 @@ export interface MessageInfo {
   replyTo?: { id: string; by: Actor; text: string };
   reactions: ReactionInfo[];
   /** It announces something live: a website opened (its id, or the service hosting it) or a version offered (its artifact id). */
-  announce?: { kind: 'website' | 'release'; id: string };
+  announce?: { kind: 'website' | 'release' | 'stream'; id: string };
   /** A file or image attached: its blob (wblob: reference, read with blob) and its name, size and media type. The text may be empty then. */
   file?: Attachment;
   /** It sends a widget (weave.widget): this message is one instance of it (widgetView). Its text is empty. */
@@ -2849,7 +2849,7 @@ export interface Backend {
   /** Streams in a group or project (or all of yours): open ones, and those this computer streams or watches. */
   streams(space?: string): Promise<StreamInfo[]>;
   /** Stream into a group or project: a test picture, or a camera through ffmpeg. Only its members can watch. */
-  startStream(input: { space: string; name: string; camera?: string; bitrateKbps?: number }): Promise<StreamInfo>;
+  startStream(input: { space: string; name: string; camera?: string; bitrateKbps?: number; channel?: string }): Promise<StreamInfo>;
   stopStream(stream: string): Promise<void>;
   /** Watch a stream: watching.url is the page to open; this computer passes the picture on to up to 4 others. */
   watchStream(stream: string): Promise<StreamInfo>;

@@ -959,6 +959,8 @@ a.button-link { display: inline-flex; align-items: center; gap: 4px; color: var(
 .stream .room-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .stream-player { display: block; width: 100%; aspect-ratio: 16 / 10.6; border: 0; border-radius: 8px; }
 .streams h3 { display: flex; align-items: center; gap: 8px; }
+.msg-body .stream { max-width: 560px; margin-top: 6px; }
+.msg-body .stream-player { aspect-ratio: 16 / 12.5; }
 .live-dot { display: inline-block; width: 9px; height: 9px; background: #e02020; border: 1px solid #600; }
 .room-peers { display: inline-flex; gap: 4px; flex-wrap: wrap; margin-left: 8px; }
 .room-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
