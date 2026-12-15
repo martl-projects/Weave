@@ -157,7 +157,9 @@ const startStuck = () => {
     return el;
   };
   say('b', de ? 'Weave startet nicht' : 'Weave doesn\'t start').style.display = 'block';
-  say('p', de ? 'Dein Konto ist davon nicht berührt. Schließe Weave in anderen Tabs oder Fenstern und lade neu.' : 'Your account isn\'t touched by this. Close Weave in other tabs or windows and load again.');
+  // No storage at all (wasmdb.ts, NO_STORAGE): loading again doesn't help, another window does.
+  if (/NO_STORAGE/.test(startError)) say('p', de ? 'Dieser Browser gibt Weave hier keinen Speicher. Meistens ist das ein privates Fenster: Öffne Weave in einem normalen Tab. Wenn du schon in einem bist, schau, ob auf dem Gerät noch Speicherplatz frei ist.' : 'This browser gives Weave no storage here. Mostly that is a private window: open Weave in a normal tab. If you are in one already, see whether the device has free space left.');
+  else say('p', de ? 'Dein Konto ist davon nicht berührt. Schließe Weave in anderen Tabs oder Fenstern und lade neu.' : 'Your account isn\'t touched by this. Close Weave in other tabs or windows and load again.');
   say('p', `${de ? 'Stand' : 'It came to'}: ${startStage}${startError ? `. ${de ? 'Fehler' : 'Error'}: ${startError}` : ''}`).style.cssText += ';font-size:13px;color:#555;word-break:break-word';
   const again = say('button', de ? 'Neu laden' : 'Load again');
   again.style.cssText = 'font:inherit;padding:8px 14px';

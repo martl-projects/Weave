@@ -137,11 +137,17 @@ describe("the browser's storage failing for a moment", () => {
     expect(await kept()).toEqual([{ text: 'still here' }]);
   });
 
+  it('says when the browser gives no storage at all, as in a private window', async () => {
+    const none = async () => Promise.reject(new DOMException('The operation failed for an unknown transient reason (e.g. out of memory).', 'UnknownError'));
+    vi.stubGlobal('navigator', { storage: { getDirectory: none } });
+    await expect((await worker()).openWasmDatabase('weave.db')).rejects.toThrow(/^NO_STORAGE: .*unknown transient reason/);
+  }, 20_000);
+
   it('says so when it goes on failing, and has deleted nothing: the next start finds it all', async () => {
     const { openWasmDatabase } = await worker();
     // The check of the browser (a new file) passes, the files that are there don't open.
     failingKept = Infinity;
-    await expect(openWasmDatabase('weave.db')).rejects.toThrow(/unknown transient reason/);
+    await expect(openWasmDatabase('weave.db')).rejects.toThrow(/^The operation failed for an unknown transient reason/);
     failingKept = 0;
     expect(await kept()).toEqual([{ text: 'still here' }]);
   }, 20_000);
