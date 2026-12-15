@@ -10,6 +10,8 @@ import type { SqlDatabase, SqlStatement, SqlValue } from '@weave/node/web';
 const FILES = 6;
 /** In a constant of its own: the package documents forceReinitIfPreviouslyFailed, its types leave it out. */
 const POOL = { name: 'weave', preserveOnInitFailure: true, forceReinitIfPreviouslyFailed: true };
+/** Heads the error where the browser gives this page no storage at all (app.ts tells the person what to do). */
+export const NO_STORAGE = 'NO_STORAGE';
 /** How long to wait before each further try, in ms: some 5 seconds in all, before the page says it doesn't start (app.ts). */
 const AGAIN = [100, 200, 400, 800, 1500, 2000];
 
@@ -31,7 +33,11 @@ async function openPool() {
       return pool;
     } catch (error) {
       const wait = AGAIN[tries];
-      if (wait === undefined) throw error;
+      if (wait === undefined) {
+        // Not even the storage's folder is given: a private window, in browsers that keep nothing there. The page says so.
+        await navigator.storage?.getDirectory?.().catch((none: Error) => Promise.reject(new Error(`${NO_STORAGE}: ${none.message}`)));
+        throw error;
+      }
       console.warn(`weave: the storage of this browser didn't open (${(error as Error).name}: ${(error as Error).message}): again in ${wait} ms`);
       await new Promise((resolve) => setTimeout(resolve, wait));
     }
