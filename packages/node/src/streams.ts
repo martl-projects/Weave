@@ -3,7 +3,7 @@ import type { Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import type { DhtSocket, HyperDHT } from 'hyperswarm';
 import { b64u, canonicalJson, isDid, publicKeyFromDid, sign, utf8, verify, type Did, type Json, type SigningIdentity } from '@weave/core';
-import { cameraInput, capture, DhtTransport, listCameras, listMicrophones, serveViewer, StreamNode, StreamSource, streamKeys, synthetic, viewerUrl } from '@weave/stream';
+import type { DhtTransport, StreamNode, StreamSource } from '@weave/stream';
 
 /*
  * Live streams in a group (or a project): the streamer's picture reaches the
@@ -27,6 +27,12 @@ import { cameraInput, capture, DhtTransport, listCameras, listMicrophones, serve
  * used on another. The streamer's node and every relay take only members of
  * the stream's space. The picture never touches the logs.
  */
+
+/**
+ * Loaded when someone streams or watches, never with the node: it stands on what only a computer has (sockets, ffmpeg),
+ * and a browser's node (apps/web) runs this file too, for the streams it lists.
+ */
+const streaming = () => import('@weave/stream');
 
 export const KIND_STREAM = 'weave.stream';
 
@@ -189,6 +195,7 @@ export class LiveStreams {
   /** Start streaming into a space: a test picture, or a camera (its ffmpeg input, DirectShow's name on Windows). */
   async start(input: { space: string; name: string; camera?: string; microphone?: string; bitrateKbps?: number; fanout?: number; synthetic?: boolean; channel?: string; stage?: string }): Promise<StreamInfo> {
     const dht = this.#need();
+    const { cameraInput, capture, DhtTransport, serveViewer, StreamSource, streamKeys, synthetic, viewerUrl } = await streaming();
     const id = randomUUID();
     const keys = streamKeys();
     const transport = new DhtTransport(dht);
@@ -310,13 +317,13 @@ export class LiveStreams {
   }
 
   /** The cameras this computer can stream from. */
-  cameras(): Promise<string[]> {
-    return listCameras();
+  async cameras(): Promise<string[]> {
+    return (await streaming()).listCameras();
   }
 
   /** The microphones this computer can stream the sound of. */
-  microphones(): Promise<string[]> {
-    return listMicrophones();
+  async microphones(): Promise<string[]> {
+    return (await streaming()).listMicrophones();
   }
 
   // ---------------------------------------------------------------- the viewers
@@ -328,7 +335,9 @@ export class LiveStreams {
     const already = this.#watching.get(stream.id);
     if (already) return this.#info(stream);
     if (this.#hosting.has(stream.id)) throw new Error('you are streaming it');
-    const transport = new DhtTransport(this.#need());
+    const dht = this.#need();
+    const { DhtTransport, serveViewer, StreamNode, viewerUrl } = await streaming();
+    const transport = new DhtTransport(dht);
     const verifying = createPublicKey({ key: { kty: 'OKP', crv: 'Ed25519', x: stream.verify }, format: 'jwk' });
     const node = new StreamNode(verifying, {
       fanout: options.fanout ?? 4,

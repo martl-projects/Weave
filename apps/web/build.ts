@@ -34,7 +34,8 @@ const SHIPPED = join(import.meta.dirname, '..', '..', 'packages', 'shipped', 'di
 /** jco's bindgen as jco-transpile ships it (its package doesn't export the file). */
 const BINDGEN = join(dirname(require.resolve('@bytecodealliance/jco-transpile')), '..', 'vendor', 'js-component-bindgen-component.js');
 
-const webHost: Plugin = {
+/** The node as a browser gets it: exported for the test that starts it (test/bundle.test.ts). */
+export const webHost: Plugin = {
   name: 'weave-web-host',
   setup(b) {
     b.onResolve({ filter: /^node:|^(fs|path|os|crypto|net|tls|http|https|stream|events|util|url|dgram|dns|child_process|worker_threads|module|zlib|readline|tty)$/ }, ({ path }) => {
