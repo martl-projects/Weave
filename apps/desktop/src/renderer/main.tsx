@@ -12,7 +12,7 @@ import { mayShare, ShareAdd, ShareBar, ShareMark, startShare, stopShare, useShar
 import { joinLinkOf, ONBOARD_IN_TEXT, OnboardLinkDialog, openOnboardLink, QuickRoute, QuickStarts } from './onboardlinks.tsx';
 import { AppBadge, HintSigns, NoticeSwitch, NotificationSettings, startNotifications, useHints, type Shown } from './notify.tsx';
 import { MarksSettings } from './marks.tsx';
-import { Elsewhere, KeysView, Onboarding, Unlock } from './keys.tsx';
+import { Elsewhere, ForNowBar, KeysView, Onboarding, Unlock } from './keys.tsx';
 import { AgentAsks, AgentsOffer } from './agents.tsx';
 import { PhoneConnecting, PhoneNotConnected, PhonePairing } from './phones.tsx';
 import { BackupPost, HomeFeed } from './home.tsx';
@@ -1256,6 +1256,7 @@ function Shell() {
           </small>
         </div>
       </div>
+      <ForNowBar />
       {bridge.web && <WebSyncBar />}
       <div className="panes">
         <Places spaces={spaces} chats={chats ?? []} route={route} waiting={waiting ?? []} inbox={inbox} onNew={() => setDialog({ kind: 'new' })} />

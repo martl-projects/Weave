@@ -520,6 +520,8 @@
     "web.restore.invite": "Your invitation (only for an account from a computer)",
     "web.website.in.browser": "Open in the browser",
     "web.website.details": "Details",
+    "web.fornow.bar": "Open in this tab only: everything here goes when it closes or loads again.",
+    "web.fornow.link": "Open the link from your computer in a normal tab: it works once, and this tab keeps nothing.",
     "web.link.title": "Connect to your Weave",
     "web.link.intro": "Your computer made this link. This browser becomes you, with a key of its own and a passkey that opens it here. Your recovery words aren't needed, and they don't come here.",
     "web.link.button": "Connect",

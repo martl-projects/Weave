@@ -12,6 +12,18 @@ const FILES = 6;
 const POOL = { name: 'weave', preserveOnInitFailure: true, forceReinitIfPreviouslyFailed: true };
 /** Heads the error where the browser gives this page no storage at all (app.ts tells the person what to do). */
 export const NO_STORAGE = 'NO_STORAGE';
+/** Whether this page gets storage at all: its folder, and a file opened in it. Throws what the browser says where not. */
+async function tryStorage(): Promise<void> {
+  const folder = await navigator.storage.getDirectory();
+  const name = `.weave-check-${Math.random().toString(36).slice(2)}`;
+  const file = (await folder.getFileHandle(name, { create: true })) as FileSystemFileHandle & { createSyncAccessHandle(): Promise<{ close(): void }> };
+  try {
+    (await file.createSyncAccessHandle()).close();
+  } finally {
+    await folder.removeEntry(name).catch(() => {});
+  }
+}
+
 /** How long to wait before each further try, in ms: some 5 seconds in all, before the page says it doesn't start (app.ts). */
 const AGAIN = [100, 200, 400, 800, 1500, 2000];
 
@@ -34,8 +46,8 @@ async function openPool() {
     } catch (error) {
       const wait = AGAIN[tries];
       if (wait === undefined) {
-        // Not even the storage's folder is given: a private window, in browsers that keep nothing there. The page says so.
-        await navigator.storage?.getDirectory?.().catch((none: Error) => Promise.reject(new Error(`${NO_STORAGE}: ${none.message}`)));
+        // Not even a new file opens: a private window, in browsers that keep nothing there. The page says so.
+        await tryStorage().catch((none: Error) => Promise.reject(new Error(`${NO_STORAGE}: ${none.message}`)));
         throw error;
       }
       console.warn(`weave: the storage of this browser didn't open (${(error as Error).name}: ${(error as Error).message}): again in ${wait} ms`);
@@ -50,6 +62,12 @@ const thePool = () => (opening ??= openPool().catch((error: unknown) => ((openin
 export async function openWasmDatabase(name: string): Promise<SqlDatabase> {
   const pool = await thePool();
   return wasmDatabase(new pool.OpfsSAHPoolDb(`/${name}`));
+}
+
+/** A database in memory, where the browser gives no storage: gone with this Worker. */
+export async function openMemoryDatabase(): Promise<SqlDatabase> {
+  const sqlite3 = await sqlite3InitModule();
+  return wasmDatabase(new sqlite3.oo1.DB(':memory:'));
 }
 
 /** Everything in the pool goes. The database has to be closed. */
