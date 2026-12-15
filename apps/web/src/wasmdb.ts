@@ -6,18 +6,49 @@ import type { SqlDatabase, SqlStatement, SqlValue } from '@weave/node/web';
  * which LogStore needs. It lets one tab at a time hold the files, so the caller takes a lock first.
  */
 
+/** The files a new pool gets (sqlite-wasm's own number): one whose making was interrupted is brought up to it. */
+const FILES = 6;
+/** In a constant of its own: the package documents forceReinitIfPreviouslyFailed, its types leave it out. */
+const POOL = { name: 'weave', preserveOnInitFailure: true, forceReinitIfPreviouslyFailed: true };
+/** How long to wait before each further try, in ms: some 5 seconds in all, before the page says it doesn't start (app.ts). */
+const AGAIN = [100, 200, 400, 800, 1500, 2000];
+
 /** The pool holds its files open, so a Worker opens it once. */
 let opening: ReturnType<typeof openPool> | undefined;
-const openPool = async () => (await sqlite3InitModule()).installOpfsSAHPoolVfs({ name: 'weave' });
+
+/**
+ * A browser's storage can fail for a moment: Safari's says "unknown transient reason", and a Worker just ended may
+ * still hold the files. So it is tried again. What is there must outlive every failure: left to itself, sqlite-wasm
+ * deletes the whole pool when it can't open it, and this browser's copy of the account with it (preserveOnInitFailure).
+ */
+async function openPool() {
+  const sqlite3 = await sqlite3InitModule();
+  for (let tries = 0; ; tries++) {
+    try {
+      const pool = await sqlite3.installOpfsSAHPoolVfs(POOL);
+      await pool.reserveMinimumCapacity(FILES);
+      if (tries) console.info(`weave: the storage of this browser opened at try ${tries + 1}`);
+      return pool;
+    } catch (error) {
+      const wait = AGAIN[tries];
+      if (wait === undefined) throw error;
+      console.warn(`weave: the storage of this browser didn't open (${(error as Error).name}: ${(error as Error).message}): again in ${wait} ms`);
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
+}
+
+/** Open it, or try anew when asked again after it failed. */
+const thePool = () => (opening ??= openPool().catch((error: unknown) => ((opening = undefined), Promise.reject(error))));
 
 export async function openWasmDatabase(name: string): Promise<SqlDatabase> {
-  const pool = await (opening ??= openPool());
+  const pool = await thePool();
   return wasmDatabase(new pool.OpfsSAHPoolDb(`/${name}`));
 }
 
 /** Everything in the pool goes. The database has to be closed. */
 export async function wipeDatabases(): Promise<void> {
-  const pool = await (opening ??= openPool());
+  const pool = await thePool();
   await pool.wipeFiles();
 }
 
