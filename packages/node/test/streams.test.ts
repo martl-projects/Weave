@@ -108,4 +108,54 @@ describe('live streams in a group', () => {
     await sync();
     await until(async () => !(await lena.streams('Familie')).find((s) => s.id === started.id && s.open));
   }, 60_000);
+
+  it('takes members onto the stage with their own picture: whoever watches sees them all', async () => {
+    const martin = person('Martin');
+    const noah = person('Noah');
+    const ida = person('Ida');
+    const all = [martin, noah, ida];
+    await martin.createGroup('Band');
+    await noah.joinSpace(await martin.invite('Band'));
+    await ida.joinSpace(await martin.invite('Band'));
+    const sync = async () => {
+      for (let round = 0; round < 3; round++) {
+        for (const a of all) for (const b of all) if (a !== b) a.replica.events().forEach((e) => b.replica.ingest(e));
+        for (const n of all) await n.reconcile();
+      }
+    };
+    await sync();
+    for (const n of all) await n.goOnline();
+
+    const started = await martin.startStream({ space: 'Band', name: 'Probe', synthetic: true });
+    await sync();
+    // Ida watches before Noah comes on: his part follows by itself.
+    await until(async () => (await ida.streams('Band')).find((s) => s.id === started.id));
+    await ida.watchStream(started.id);
+
+    const part = await noah.joinStream({ stream: started.id, synthetic: true });
+    expect(part.stage).toBe(started.id);
+    expect(part.hosting).toBe(true);
+    // Only the stream itself is in the chat; a guest's part shows in its card.
+    await sync();
+    expect((await ida.messages('Band')).filter((m) => m.announce?.kind === 'stream').map((m) => m.announce!.id)).toEqual([started.id]);
+
+    const forIda = await until(async () => (await ida.streams('Band')).find((s) => s.id === part.id && s.watching));
+    expect(forIda.stage).toBe(started.id);
+    expect(await firstBytes(forIda.watching!.url)).toBeGreaterThan(0);
+    // The streamer sees the guest, and the guest sees the streamer.
+    const forMartin = await until(async () => (await martin.streams('Band')).find((s) => s.id === part.id && s.watching));
+    expect(await firstBytes(forMartin.watching!.url)).toBeGreaterThan(0);
+    await until(async () => (await noah.streams('Band')).find((s) => s.id === started.id && s.watching));
+
+    // Leaving the stream is leaving all of its stage.
+    await ida.leaveStream(started.id);
+    expect((await ida.streams('Band')).filter((s) => s.watching)).toEqual([]);
+
+    // The stream ends: the guest's part ends with it.
+    await martin.stopStream(started.id);
+    await sync();
+    await until(async () => !(await noah.streams('Band')).find((s) => s.id === part.id && s.hosting));
+    await sync();
+    await until(async () => !(await martin.streams('Band')).find((s) => s.open));
+  }, 60_000);
 });

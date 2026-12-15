@@ -417,6 +417,14 @@ export class WeaveNode implements Backend {
     nameOf: (did) => this.nameOf(did),
     changed: () => this.#emitLive(),
   });
+  #streamSyncTimer?: ReturnType<typeof setTimeout>;
+  #scheduleStreamSync(): void {
+    if (this.#streamSyncTimer) return;
+    this.#streamSyncTimer = setTimeout(() => {
+      this.#streamSyncTimer = undefined;
+      void this.#streams.sync();
+    }, 300);
+  }
   #liveListeners = new Set<(notice?: Notice) => void>();
   #marksListeners = new Set<() => void>();
   #marksTimer?: ReturnType<typeof setTimeout>;
@@ -1137,6 +1145,8 @@ export class WeaveNode implements Backend {
       // Where the time goes while events arrive (a browser's node says so when it was busy for seconds).
       if (isKeys(event)) timed('taking keys', () => this.#kernel.takeKeys(event));
       timed('decoding it', () => this.#kernel.decodedAdd(event));
+      // Someone may have come onto (or left) a stage this computer is on or watches: follow, after the batch.
+      if (scoped && this.#streams.active) this.#scheduleStreamSync();
       // Someone may have come in with one of our friendly onboarding links: follow them back, after the batch.
       if (scoped && this.#onboarding.watched().has(scoped)) this.#scheduleFollowBack();
       // A new encryption key (mine or a peer's) adds an epoch to direct chats.
@@ -1943,6 +1953,7 @@ export class WeaveNode implements Backend {
       await (await appApi?.catch(() => undefined))?.close();
     }
     await this.#remote.close();
+    clearTimeout(this.#streamSyncTimer);
     await this.#streams.close();
     await this.#live.close();
     this.#holder.stop();
@@ -4939,6 +4950,12 @@ export class WeaveNode implements Backend {
 
   async stopStream(stream: string): Promise<void> {
     await this.#streams.stop(stream);
+  }
+
+  /** Come onto a member's stream with your own camera (or a test picture): everyone watching it sees you too. */
+  async joinStream(input: { stream: string; camera?: string; microphone?: string; bitrateKbps?: number; synthetic?: boolean }): Promise<StreamInfo> {
+    const { stream, ...rest } = input;
+    return this.#streams.joinStage(stream, rest);
   }
 
   /** Watch a stream: StreamInfo.watching.url is the page to open; this computer passes it on to up to 4 others. */

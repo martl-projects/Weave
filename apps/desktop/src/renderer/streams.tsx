@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { SpaceInfo, StreamInfo } from '@weave/node/client';
 import { Icon } from './icons.tsx';
 import { api, bridge, bump, shortDid, useApi } from './lib.ts';
@@ -10,7 +11,8 @@ import { useTexts } from './texts.tsx';
  * Live streams in a group or project (packages/node/src/streams.ts): start one
  * (a camera, or a test picture), watch one in a frame of its own page on this
  * computer, end yours. The picture goes from member to member; nobody else
- * finds it.
+ * finds it. Members join in with their own camera: their parts show next to
+ * the stream's picture, as one stage.
  */
 
 /** A group's Live: its streams, and starting one. */
@@ -53,11 +55,12 @@ export function StreamsSection({ space }: { space: SpaceInfo }) {
 function StreamList({ space, empty = false }: { space: SpaceInfo; empty?: boolean }) {
   const { t } = useTexts();
   const { data: streams } = useApi(() => api<StreamInfo[]>('streams', space.id).catch(() => [] as StreamInfo[]), [space.id]);
+  const stages = (streams ?? []).filter((s) => !s.stage);
   return (
     <>
-      {empty && streams && !streams.length && <p className="empty">{t('stream.none', { space: space.name })}</p>}
-      {(streams ?? []).map((s) => (
-        <StreamCard key={s.id} stream={s} />
+      {empty && streams && !stages.length && <p className="empty">{t('stream.none', { space: space.name })}</p>}
+      {stages.map((s) => (
+        <StreamCard key={s.id} stream={s} parts={partsOf(streams ?? [], s.id)} space={space} />
       ))}
       <p className="small muted">{t('stream.how', { space: space.name })}</p>
     </>
@@ -70,17 +73,50 @@ export function ChatStreamCard({ space, id }: { space: Pick<SpaceInfo, 'id'>; id
   const { data: streams } = useApi(() => api<StreamInfo[]>('streams', space.id).catch(() => [] as StreamInfo[]), [space.id, id]);
   if (!streams) return null;
   const stream = streams.find((s) => s.id === id);
-  return stream?.open ? <StreamCard stream={stream} /> : <p className="small muted">{t('stream.ended')}</p>;
+  return stream?.open ? <StreamCard stream={stream} parts={partsOf(streams, stream.id)} space={space} /> : <p className="small muted">{t('stream.ended')}</p>;
 }
 
-function StreamCard({ stream }: { stream: StreamInfo }) {
+/** The guests' parts of a stream that are on. */
+const partsOf = (streams: StreamInfo[], stage: string): StreamInfo[] => streams.filter((p) => p.stage === stage && p.open);
+
+/** The pictures of a stage this computer has: its own (as the others see it) and those it watches. */
+function StageTiles({ all }: { all: StreamInfo[] }) {
   const { t } = useTexts();
+  const tiles = all.flatMap((p) => {
+    const who = p.mine ? t('stream.stage.you') : (p.host.name ?? shortDid(p.host.did));
+    if (p.hosting && p.preview) return [{ id: p.id, who, src: `${p.preview}?embed&self` }];
+    if (p.watching) return [{ id: p.id, who, src: `${p.watching.url}?embed&on=${encodeURIComponent(t('stream.sound.on'))}` }];
+    return [];
+  });
+  if (!tiles.length) return null;
+  if (all.length === 1) return <iframe className="stream-player" src={tiles[0]!.src} title={all[0]!.name} allow="autoplay" />;
+  return (
+    <div className="stream-stage">
+      {tiles.map((x) => (
+        <figure key={x.id}>
+          <iframe className="stream-player" src={x.src} title={x.who} allow="autoplay" />
+          <figcaption>{x.who}</figcaption>
+        </figure>
+      ))}
+    </div>
+  );
+}
+
+function StreamCard({ stream, parts, space }: { stream: StreamInfo; parts: StreamInfo[]; space: Pick<SpaceInfo, 'id'> }) {
+  const { t } = useTexts();
+  const [joining, setJoining] = useState(false);
   const host = stream.host.name ?? shortDid(stream.host.did);
+  const all = [stream, ...parts];
+  // Your own part of it, if you are on its stage.
+  const mine = parts.find((p) => p.mine);
+  const onStage = parts.length ? t('stream.stage', { names: all.map((p) => (p.mine ? t('stream.stage.you') : (p.host.name ?? shortDid(p.host.did)))).join(', ') }) : '';
+  const join = !bridge.web && !stream.mine && !mine && <button onClick={() => setJoining(true)}>🎥 {t('stream.join')}</button>;
+  const offStage = mine && <AsyncButton onClick={() => attempt(() => api('stopStream', mine.id).then(bump))}>{t('stream.stage.leave')}</AsyncButton>;
   let main;
   if (stream.hosting)
     main = (
       <>
-        {stream.preview && <iframe className="stream-player" src={`${stream.preview}?embed&self`} title={stream.name} />}
+        <StageTiles all={all} />
         <span>{t('stream.mine', { n: stream.audience?.watching ?? 0 })}</span>{' '}
         <AsyncButton onClick={() => attempt(() => api('stopStream', stream.id).then(bump))}>{t('stream.stop')}</AsyncButton>
       </>
@@ -92,20 +128,25 @@ function StreamCard({ stream }: { stream: StreamInfo }) {
         <AsyncButton onClick={() => attempt(() => api('stopStream', stream.id).then(bump))}>{t('stream.stop')}</AsyncButton>
       </>
     );
-  else if (stream.watching)
+  else if (stream.watching || mine)
     main = (
       <>
-        <iframe className="stream-player" src={`${stream.watching.url}?embed&on=${encodeURIComponent(t('stream.sound.on'))}`} title={stream.name} allow="autoplay" />
-        <span className="small muted">{t('stream.depth', { depth: stream.watching.depth, name: host, feeding: stream.watching.feeding })}</span>{' '}
-        <AsyncButton onClick={() => attempt(() => api('leaveStream', stream.id).then(bump))}>{t('stream.leave')}</AsyncButton>
+        <StageTiles all={all} />
+        {stream.watching && <span className="small muted">{t('stream.depth', { depth: stream.watching.depth, name: host, feeding: stream.watching.feeding })}</span>}{' '}
+        {join}
+        {offStage}
+        {!mine && <AsyncButton onClick={() => attempt(() => api('leaveStream', stream.id).then(bump))}>{t('stream.leave')}</AsyncButton>}
       </>
     );
   else if (bridge.web) main = <span className="small muted">{t('stream.web')}</span>;
   else
     main = (
-      <AsyncButton className="default play" onClick={() => attempt(() => api('watchStream', stream.id).then(bump))}>
-        ▶ {t('stream.watch')}
-      </AsyncButton>
+      <>
+        <AsyncButton className="default play" onClick={() => attempt(() => api('watchStream', stream.id).then(bump))}>
+          ▶ {t('stream.watch')}
+        </AsyncButton>{' '}
+        {join}
+      </>
     );
   return (
     <article className="room window stream">
@@ -115,15 +156,18 @@ function StreamCard({ stream }: { stream: StreamInfo }) {
       <div className="window-body">
         <div className="room-head">
           <span className="live-dot" /> {t('stream.by', { name: host })}
+          {onStage && <span className="small muted"> · {onStage}</span>}
         </div>
         <div className="room-main">{main}</div>
       </div>
+      {/* Out of the chat's scrolling, as starting one from a chat is. */}
+      {joining && createPortal(<StartStreamDialog space={{ id: space.id, name: '' }} stage={stream} onClose={() => setJoining(false)} />, document.body)}
     </article>
   );
 }
 
-/** Start a stream in a space; from a chat, its card goes into that channel. */
-export function StartStreamDialog({ space, channel, onClose }: { space: Pick<SpaceInfo, 'id' | 'name'>; channel?: string; onClose(): void }) {
+/** Start a stream in a space; from a chat, its card goes into that channel. With a stage: join that stream with your own camera. */
+export function StartStreamDialog({ space, channel, stage, onClose }: { space: Pick<SpaceInfo, 'id' | 'name'>; channel?: string; stage?: StreamInfo; onClose(): void }) {
   const { t } = useTexts();
   const [name, setName] = useState('');
   // The cameras here; the first is picked, a test picture is the other choice ('' below).
@@ -139,7 +183,10 @@ export function StartStreamDialog({ space, channel, onClose }: { space: Pick<Spa
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
-    const started = await attempt(() => api<StreamInfo>('startStream', { space: space.id, name: name.trim() || t('stream.start.name.placeholder'), ...(chosen ? { camera: chosen, ...(mic ? { microphone: mic } : {}) } : {}), ...(channel ? { channel } : {}) }), t('stream.started', { space: space.name }));
+    const source = chosen ? { camera: chosen, ...(mic ? { microphone: mic } : {}) } : {};
+    const started = stage
+      ? await attempt(() => api<StreamInfo>('joinStream', { stream: stage.id, ...source }), t('stream.joined'))
+      : await attempt(() => api<StreamInfo>('startStream', { space: space.id, name: name.trim() || t('stream.start.name.placeholder'), ...source, ...(channel ? { channel } : {}) }), t('stream.started', { space: space.name }));
     setBusy(false);
     if (started) {
       bump();
@@ -147,12 +194,18 @@ export function StartStreamDialog({ space, channel, onClose }: { space: Pick<Spa
     }
   };
   return (
-    <Modal title={t('stream.start.title')} subtitle={t('stream.how', { space: space.name })} onClose={onClose}>
+    <Modal
+      title={stage ? t('stream.join.title') : t('stream.start.title')}
+      subtitle={stage ? t('stream.join.how', { name: stage.host.name ?? shortDid(stage.host.did) }) : t('stream.how', { space: space.name })}
+      onClose={onClose}
+    >
       <form onSubmit={(e) => void submit(e)} className="stack">
-        <label>
-          {t('stream.start.name')}
-          <input autoFocus value={name} placeholder={t('stream.start.name.placeholder')} onChange={(e) => setName(e.target.value)} maxLength={80} />
-        </label>
+        {!stage && (
+          <label>
+            {t('stream.start.name')}
+            <input autoFocus value={name} placeholder={t('stream.start.name.placeholder')} onChange={(e) => setName(e.target.value)} maxLength={80} />
+          </label>
+        )}
         <label>
           {t('stream.start.camera')}
           <select value={chosen} onChange={(e) => setCamera(e.target.value)} disabled={!cameras}>
@@ -180,7 +233,7 @@ export function StartStreamDialog({ space, channel, onClose }: { space: Pick<Spa
         )}
         <div className="actions">
           <button type="submit" className="default" disabled={busy}>
-            {t('stream.start.go')}
+            {stage ? t('stream.join.go') : t('stream.start.go')}
           </button>
         </div>
       </form>

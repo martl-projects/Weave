@@ -403,7 +403,8 @@ live streams (a group's members pass the picture on to each other, about a secon
   streams [--group <g>]      open streams in your groups and projects
   stream start <group> [name...]  stream a test picture into a group or project [--camera <name>: a camera, ffmpeg needed]
   stream watch <stream>      watch: prints the page to open; this computer passes it on to up to 4 others
-  stream leave|stop <stream> stop watching, or end your stream
+  stream join <stream>       come onto someone's stream with your own picture: everyone watching sees you too [--camera <name>]
+  stream leave|stop <stream> stop watching, or end your stream (or your part of someone's)
 
 direct chats with friends (people you follow who follow you back):
   chats                      your chats, most recent first
@@ -2976,11 +2977,15 @@ ${postLine(p)}`);
         const s = await b.watchStream(ref);
         return out(s, () => `watching ${s.name}: open ${s.watching?.url}\n(${s.watching?.depth} hops below ${s.host.name ?? 'the streamer'}; stop with: weave stream leave ${s.id.slice(0, 8)})`);
       }
+      if (sub === 'join' && ref) {
+        const s = await b.joinStream({ stream: ref, ...(values.camera ? { camera: values.camera } : {}) });
+        return out(s, () => `on the stage of ${ref} with your own picture; everyone watching it sees you too (off it: weave stream stop ${s.id.slice(0, 8)})`);
+      }
       if ((sub === 'leave' || sub === 'stop') && ref) {
         await (sub === 'stop' ? b.stopStream(ref) : b.leaveStream(ref));
         return out({ [sub]: ref }, () => (sub === 'stop' ? 'stream ended' : 'stopped watching'));
       }
-      throw new Error('usage: weave stream start <group> [name] [--camera <name>] | watch <stream> | leave <stream> | stop <stream>');
+      throw new Error('usage: weave stream start <group> [name] [--camera <name>] | watch <stream> | join <stream> [--camera <name>] | leave <stream> | stop <stream>');
     }
 
     case 'chats': {

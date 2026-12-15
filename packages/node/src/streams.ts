@@ -15,6 +15,12 @@ import { cameraInput, capture, DhtTransport, listCameras, listMicrophones, serve
  *     secret: the stream key (base64url): chunks are sealed with it, relays pass them on unopened
  *     device: the device streaming it (its key): when that device comes back it ends streams it left running
  *     open: false ends it; only the streamer changes a stream
+ *     stage:  set on a guest's part: the stream (its id) they came into with their own camera
+ *
+ * A stream is a stage: other members come onto it with their own camera
+ * (joinStage). Each one's picture is a stream of its own, with its own tree,
+ * marked as part of the stage; whoever watches the stage, or is on it, watches
+ * every part (sync). When the stream ends, its guests' parts end with it.
  *
  * Every connection in the tree starts with a proof: who this is, signed by
  * their device key, bound to that very connection's DHT key, so it can't be
@@ -33,6 +39,8 @@ export interface Stream {
   verify: string;
   secret: string;
   device?: string;
+  /** A guest's part: the stream it is part of. */
+  stage?: string;
   open: boolean;
   time: string;
 }
@@ -44,6 +52,8 @@ export interface StreamInfo {
   host: { did: Did; name?: string };
   open: boolean;
   time: string;
+  /** A guest's part of a stream (its id): shown with it, as one stage. */
+  stage?: string;
   /** Yours (you may end it from any of your devices). */
   mine: boolean;
   /** This computer streams it. */
@@ -76,7 +86,8 @@ export function streamsOf(space: string, entries: Array<{ event: { author: Did; 
     const secret = text(b.secret, 64);
     if (!/^[0-9a-f]{64}$/.test(key) || !verifyKey || !secret) continue;
     const device = isDid(b.device) ? b.device : undefined;
-    streams.set(id, { id, space, host: e.event.author, name: text(b.name, 80) || 'Live', key, verify: verifyKey, secret, ...(device ? { device } : {}), open: true, time: e.event.time });
+    const stage = text(b.stage, 64);
+    streams.set(id, { id, space, host: e.event.author, name: text(b.name, 80) || 'Live', key, verify: verifyKey, secret, ...(device ? { device } : {}), ...(stage && stage !== id ? { stage } : {}), open: true, time: e.event.time });
   }
   return [...streams.values()];
 }
@@ -131,6 +142,10 @@ export class LiveStreams {
   #host: StreamsHost;
   #hosting = new Map<string, Hosting>();
   #watching = new Map<string, Watching>();
+  /** Parts that couldn't be watched just now, and when: tried again a little later. */
+  #missed = new Map<string, number>();
+  #syncing?: Promise<void>;
+  #again = false;
 
   constructor(host: StreamsHost) {
     this.#host = host;
@@ -153,6 +168,7 @@ export class LiveStreams {
       host: { did: s.host, name: this.#host.nameOf(s.host) },
       open: s.open,
       time: s.time,
+      ...(s.stage ? { stage: s.stage } : {}),
       mine: s.host === this.#host.signer().author,
       hosting: !!hosting,
       ...(watching ? { watching: { url: watching.url, depth: watching.node.depth, feeding: watching.node.childCount, ...(watching.behindMs !== undefined ? { behindMs: watching.behindMs } : {}) } } : {}),
@@ -171,12 +187,12 @@ export class LiveStreams {
   // ---------------------------------------------------------------- the streamer
 
   /** Start streaming into a space: a test picture, or a camera (its ffmpeg input, DirectShow's name on Windows). */
-  async start(input: { space: string; name: string; camera?: string; microphone?: string; bitrateKbps?: number; fanout?: number; synthetic?: boolean; channel?: string }): Promise<StreamInfo> {
+  async start(input: { space: string; name: string; camera?: string; microphone?: string; bitrateKbps?: number; fanout?: number; synthetic?: boolean; channel?: string; stage?: string }): Promise<StreamInfo> {
     const dht = this.#need();
     const id = randomUUID();
     const keys = streamKeys();
     const transport = new DhtTransport(dht);
-    const stream: Stream = { id, space: input.space, host: this.#host.signer().author, name: input.name.slice(0, 80) || 'Live', key: '', verify: '', secret: b64u.encode(keys.key), open: true, time: new Date().toISOString() };
+    const stream: Stream = { id, space: input.space, host: this.#host.signer().author, name: input.name.slice(0, 80) || 'Live', key: '', verify: '', secret: b64u.encode(keys.key), ...(input.stage ? { stage: input.stage } : {}), open: true, time: new Date().toISOString() };
     const source = new StreamSource(keys, { fanout: input.fanout ?? 4, transport, admit: (proof, link) => this.#admit(stream, proof, link) });
     await source.start();
     source.on('audience', () => this.#host.changed());
@@ -195,11 +211,78 @@ export class LiveStreams {
       end = () => void ffmpeg.kill();
     }
     this.#hosting.set(id, { stream, source, end, transport, preview, previewUrl: viewerUrl(preview) });
-    this.#host.announce(input.space, { stream: id, name: stream.name, key: stream.key, verify: stream.verify, secret: stream.secret, device: this.#host.signer().did, open: true });
+    this.#host.announce(input.space, { stream: id, name: stream.name, key: stream.key, verify: stream.verify, secret: stream.secret, device: this.#host.signer().did, ...(input.stage ? { stage: input.stage } : {}), open: true });
     // In the chat as a message carrying the stream: Weave shows it as the stream's card, to watch right there.
-    await this.#host.tell(input.space, id, `🔴 ${stream.name}`, input.channel);
+    // A guest's part shows in the stage's card: no message of its own.
+    if (!input.stage) await this.#host.tell(input.space, id, `🔴 ${stream.name}`, input.channel);
     this.#host.changed();
+    // On a stage you see the others on it.
+    if (input.stage) void this.sync();
     return this.#info(stream);
+  }
+
+  /** Come onto someone's stream with your own camera (or a test picture): a part of its stage, ending with it. */
+  async joinStage(ref: string, input: { camera?: string; microphone?: string; bitrateKbps?: number; fanout?: number; synthetic?: boolean } = {}): Promise<StreamInfo> {
+    const found = this.#find(ref);
+    const stage = found.stage ? this.#find(found.stage) : found;
+    if (!stage.open) throw new Error(`"${stage.name}" has ended`);
+    const me = this.#host.signer().author;
+    if (stage.host === me) throw new Error("it's your own stream: you're on it");
+    const already = [...this.#hosting.values()].find((h) => h.stream.stage === stage.id);
+    if (already) return this.#info(already.stream);
+    return this.start({ ...input, space: stage.space, name: this.#host.nameOf(me) ?? stage.name, stage: stage.id });
+  }
+
+  /** The stage a stream belongs to (its own id for the stream itself). */
+  static stageOf(s: Pick<Stream, 'id' | 'stage'>): string {
+    return s.stage ?? s.id;
+  }
+
+  /** Whether sync has anything to do: this computer streams or watches something. */
+  get active(): boolean {
+    return this.#hosting.size + this.#watching.size > 0;
+  }
+
+  /**
+   * Bring this computer in line with the stages it is on or watches: watch every open part it isn't
+   * watching yet, leave parts that ended, end its own part when the stream it is part of ended.
+   * Called when stream announcements may have come in (and after starting or watching).
+   */
+  sync(): Promise<void> {
+    if (this.#syncing) {
+      this.#again = true;
+      return this.#syncing;
+    }
+    this.#syncing = (async () => {
+      do {
+        this.#again = false;
+        await this.#syncOnce().catch(() => {});
+      } while (this.#again);
+    })().finally(() => (this.#syncing = undefined));
+    return this.#syncing;
+  }
+
+  async #syncOnce(): Promise<void> {
+    if (!this.active) return;
+    const all = this.#host.streams();
+    const byId = new Map(all.map((s) => [s.id, s]));
+    for (const [id, h] of [...this.#hosting]) if (h.stream.stage && byId.get(h.stream.stage)?.open === false) await this.stop(id).catch(() => {});
+    for (const id of [...this.#watching.keys()]) if (byId.get(id)?.open === false) await this.#leaveOne(id);
+    const stages = new Set<string>();
+    for (const h of this.#hosting.values()) stages.add(LiveStreams.stageOf(h.stream));
+    for (const id of this.#watching.keys()) {
+      const s = byId.get(id);
+      if (s) stages.add(LiveStreams.stageOf(s));
+    }
+    const now = Date.now();
+    for (const s of all) {
+      if (!s.open || !stages.has(LiveStreams.stageOf(s)) || this.#hosting.has(s.id) || this.#watching.has(s.id)) continue;
+      if (now - (this.#missed.get(s.id) ?? 0) < 10_000) continue;
+      await this.watch(s.id, {}, false).then(
+        () => this.#missed.delete(s.id),
+        () => this.#missed.set(s.id, Date.now()),
+      );
+    }
   }
 
   async stop(ref: string): Promise<void> {
@@ -239,7 +322,7 @@ export class LiveStreams {
   // ---------------------------------------------------------------- the viewers
 
   /** Watch a stream: join its tree (passing it on to up to `fanout` others) and play it on a local page. */
-  async watch(ref: string, options: { fanout?: number } = {}): Promise<StreamInfo> {
+  async watch(ref: string, options: { fanout?: number } = {}, syncing = true): Promise<StreamInfo> {
     const stream = this.#find(ref);
     if (!stream.open) throw new Error(`"${stream.name}" has ended`);
     const already = this.#watching.get(stream.id);
@@ -267,11 +350,21 @@ export class LiveStreams {
     this.#watching.set(stream.id, watching);
     node.on('orphaned', () => this.#host.changed());
     this.#host.changed();
+    // Watching a stage is watching all of it: its guests too.
+    if (syncing) void this.sync();
     return this.#info(stream);
   }
 
+  /** Stop watching a stream: all of its stage (the stream and its guests' parts). */
   async leave(ref: string): Promise<void> {
-    const id = this.#watching.has(ref) ? ref : this.#find(ref).id;
+    const all = this.#host.streams();
+    const known = all.find((s) => s.id === ref) ?? (this.#watching.has(ref) ? undefined : this.#find(ref));
+    const stage = known ? LiveStreams.stageOf(known) : ref;
+    const parts = new Set([ref, stage, ...all.filter((s) => LiveStreams.stageOf(s) === stage).map((s) => s.id)]);
+    for (const id of parts) await this.#leaveOne(id);
+  }
+
+  async #leaveOne(id: string): Promise<void> {
     const watching = this.#watching.get(id);
     if (!watching) return;
     this.#watching.delete(id);
@@ -309,7 +402,7 @@ export class LiveStreams {
   }
 
   async close(): Promise<void> {
-    for (const id of [...this.#watching.keys()]) await this.leave(id);
+    for (const id of [...this.#watching.keys()]) await this.#leaveOne(id);
     for (const id of [...this.#hosting.keys()]) await this.stop(id).catch(() => {});
   }
 }

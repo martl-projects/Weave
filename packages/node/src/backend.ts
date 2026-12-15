@@ -2851,6 +2851,8 @@ export interface Backend {
   /** Stream into a group or project: a test picture, or a camera through ffmpeg. Only its members can watch. */
   startStream(input: { space: string; name: string; camera?: string; microphone?: string; bitrateKbps?: number; channel?: string }): Promise<StreamInfo>;
   stopStream(stream: string): Promise<void>;
+  /** Come onto a member's stream with your own camera: a part of its stage, which everyone watching it sees too. */
+  joinStream(input: { stream: string; camera?: string; microphone?: string; bitrateKbps?: number }): Promise<StreamInfo>;
   /** The cameras this computer can stream from (ffmpeg's names for them). */
   cameras(): Promise<string[]>;
   /** The microphones this computer can stream the sound of. */
@@ -3016,7 +3018,7 @@ export const RPC_METHODS: readonly RpcMethod[] = [
   'showPosts', 'mentions', 'followClaudeCode', 'claudeCode', 'sessions', 'activeSessions', 'session', 'focusedSession', 'workOn', 'doneWith', 'restack', 'workTarget', 'expectSession', 'rememberFolder', 'folders', 'setSessionRole', 'workers', 'hideSession', 'unhideSessions', 'assign', 'nameSession',
   'desk', 'deskFolder', 'setupDesk', 'routines', 'setRoutine', 'removeRoutine', 'runRoutine',
   'projectApp', 'publishApp', 'releaseApp', 'releaseService', 'appReleases', 'artifactLines', 'artifactReleases', 'releaseArtifact', 'publishArtifact', 'websiteEnv', 'updateCheck', 'updateFetch', 'updateState', 'updateReady', 'updateSettings', 'reach', 'setReach', 'heldAt', 'holdAt', 'stopHolding', 'preferences', 'setPreferences', 'websites', 'closeWebsite', 'visitWebsite', 'websitePass', 'leaveWebsite', 'websiteChat', 'sayOnWebsite',
-  'streams', 'startStream', 'stopStream', 'watchStream', 'leaveStream', 'cameras', 'microphones',
+  'streams', 'startStream', 'stopStream', 'joinStream', 'watchStream', 'leaveStream', 'cameras', 'microphones',
   'createTier', 'setTier', 'gumroad', 'connectGumroad', 'disconnectGumroad', 'sellTierOnGumroad', 'tiers', 'requestMembership', 'membershipRequests', 'grantMembership', 'declineMembership', 'memberships',
   'createBadgeSeries', 'setBadgeSeries', 'badgeSeries', 'giveBadge', 'publishBadgeNote', 'badges', 'transferBadge',
   'marks', 'markServices', 'addMarks', 'removeMarks', 'setOfficial', 'hints', 'hintServices', 'addHints', 'setHints', 'removeHints', 'seen',
