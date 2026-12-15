@@ -520,6 +520,8 @@
     "web.restore.invite": "Deine Einladung (nur für ein Konto von einem Computer)",
     "web.website.in.browser": "Im Browser öffnen",
     "web.website.details": "Details",
+    "web.fornow.bar": "Nur in diesem Tab geöffnet: Beim Schließen oder Neuladen ist hier alles weg.",
+    "web.fornow.link": "Den Link von deinem Computer öffne in einem normalen Tab: Er gilt nur einmal, und dieser Tab behält nichts.",
     "web.link.title": "Mit deinem Weave verbinden",
     "web.link.intro": "Dein Computer hat diesen Link gemacht. Dieser Browser wird zu dir, mit einem eigenen Schlüssel und einem Passkey, der ihn hier öffnet. Deine Wiederherstellungswörter braucht es nicht, und sie kommen auch nicht hierher.",
     "web.link.button": "Verbinden",

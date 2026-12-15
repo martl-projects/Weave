@@ -52,11 +52,23 @@ function Words({ words }: { words: string }) {
  * Weave Web's first screen, the first of Weave anyone may see: a stage of its own, the same in every look. On a quiet dark
  * ground the logo and its name, then what Weave is for (in the logo's colors: coral, yellow, mint), and the ways in.
  */
+/** Weave Web without storage (a private window): over everything, for as long as the tab is open, that it all goes with it. */
+export function ForNowBar() {
+  const { t } = useTexts();
+  if (!bridge.web?.forNow()) return null;
+  return (
+    <div className="web-sync for-now" role="note">
+      <Icon name="lock" /> <span>{t('web.fornow.bar')}</span>
+    </div>
+  );
+}
+
 function FirstStage({ children }: { children: React.ReactNode }) {
   const { t } = useTexts();
   return (
     <div className="first-stage">
       <main className="first-card">
+        <ForNowBar />
         <img className="first-logo" src={weaveLogo} alt="" />
         <h1 className="first-title">Weave</h1>
         <p className="first-tagline">
@@ -419,6 +431,7 @@ export function Onboarding({ onDone }: { onDone(): void }) {
         {head}
         {welcomeLine}
         {invited && 'problem' in invited && <p className="notice">{t('linkb.web.problem', { problem: invited.problem })}</p>}
+        {bridge.web?.forNow() && bridge.web.linkWaiting() && <p className="notice">{t('web.fornow.link')}</p>}
         <div className="first-ways">
           <button id="first-passkey" className="first-btn primary" disabled={busy} onClick={() => void passkey()}>
             <Icon name="lock" /> {t('web.first.passkey')}
@@ -433,12 +446,14 @@ export function Onboarding({ onDone }: { onDone(): void }) {
             <button id="first-words" className="first-btn" disabled={busy} onClick={() => setMode('restore')}>
               {t('web.first.words')}
             </button>
-            <button id="first-link" className="first-btn" disabled={busy} onClick={() => setMode('paste')}>
-              {t('web.first.link')}
-            </button>
+            {!bridge.web?.forNow() && (
+              <button id="first-link" className="first-btn" disabled={busy} onClick={() => setMode('paste')}>
+                {t('web.first.link')}
+              </button>
+            )}
           </div>
           <p className="small muted">{t('web.first.passkey.why')}</p>
-          <p className="small muted">{t('web.link.hint')}</p>
+          <p className="small muted">{t(bridge.web?.forNow() ? 'web.fornow.link' : 'web.link.hint')}</p>
         </details>
       </FirstStage>
     );

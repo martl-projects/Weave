@@ -12,7 +12,8 @@ import { webMethods } from './methods.ts';
 import { called, measure, measured, measureWaiting, watchBusy } from './slow.ts';
 /** What Weave ships with for newcomers (martl's contact, through martl's front door), as `weave init` applies it. */
 import bundle from '../../../weave.bundle.json' with { type: 'json' };
-import { openWasmDatabase, wipeDatabases } from './wasmdb.ts';
+import { nameDevice } from './host/os.ts';
+import { openMemoryDatabase, openWasmDatabase, wipeDatabases } from './wasmdb.ts';
 
 /*
  * The node in a Worker (docs/web-stage2.md, steps 5 and 7): the real WeaveNode over the host in ./host. It speaks
@@ -35,6 +36,8 @@ const HOME = '/weave';
 const SHIPPED = '/shipped';
 
 let node: WeaveNode | undefined;
+/** The home is in memory only (openForNow): it goes when the tab closes. */
+let forNow = false;
 let stopReconciling: (() => void) | undefined;
 /** What a page may call. */
 let allowed: ReadonlySet<string> = new Set();
@@ -176,43 +179,61 @@ async function startPushes(opened: WeaveNode, off = false): Promise<void> {
   });
 }
 
+/** Said to the page as it goes: a start that hangs says where (app.ts). */
+const stage = (detail: string) => self.postMessage({ event: 'status', state: 'start', detail });
+
+/** The home on this database: what is there, as a page can know before anything is open. */
+async function begin(db: Awaited<ReturnType<typeof openWasmDatabase>>) {
+  try {
+    useFiles(db);
+    useStore(db);
+  } catch (error) {
+    // A database that can't be read (damaged): let go of it, so the page can offer to drop this copy (forget).
+    try {
+      db.close();
+    } catch {
+      // it was never quite open
+    }
+    throw error;
+  }
+  stage("Weave's own services load");
+  await shipped();
+  stage("the account's files are read");
+  account = await import('./account.ts');
+  allowed = webMethods((await import('@weave/node')).PHONE_METHODS);
+  return account.lockState(HOME);
+}
+
 const lifecycle: Record<string, (...args: never[]) => unknown> = {
   /** This tab's turn: the home opens for one tab at a time. Answers when it is this tab's, with what is there. */
   async open() {
     const turn = new Promise<void>((resolve) => void navigator.locks.request('weave-node', () => (resolve(), new Promise(() => {}))));
     const locks = await navigator.locks.query();
     if (locks.pending?.some((lock) => lock.name === 'weave-node')) self.postMessage({ event: 'waiting' });
-    // Said to the page as it goes: a start that hangs says where (app.ts).
-    const stage = (detail: string) => self.postMessage({ event: 'status', state: 'start', detail });
     stage('waiting for its turn (another tab or window of Weave may have the account)');
     await turn;
     stage('the database in this browser opens');
-    const db = await openWasmDatabase('weave.db');
-    try {
-      useFiles(db);
-      useStore(db);
-    } catch (error) {
-      // A database that can't be read (damaged): let go of it, so the page can offer to drop this copy (forget).
-      try {
-        db.close();
-      } catch {
-        // it was never quite open
-      }
-      throw error;
-    }
-    stage("Weave's own services load");
-    await shipped();
-    stage("the account's files are read");
-    account = await import('./account.ts');
-    allowed = webMethods((await import('@weave/node')).PHONE_METHODS);
-    return account.lockState(HOME);
+    return begin(await openWasmDatabase('weave.db'));
+  },
+
+  /**
+   * After `open` found no storage in this browser (a private window), on the person's word: a home in memory, for as
+   * long as the tab is open. This Worker has its turn already, from `open`.
+   */
+  async openForNow() {
+    forNow = true;
+    nameDevice('browser (private tab)');
+    stage('a database in memory opens, for this tab only');
+    return begin(await openMemoryDatabase());
   },
 
   /** A new person: their words, to be shown once; with a passkey, later (laterWords), so they come straight in. */
   async create(name: string, passkey?: { id: string; secret: Uint8Array }) {
     const made = account.createAccount(HOME, name, passkey && wayIn(passkey));
+    // For this tab only, "later" never comes: the words are shown now, and not kept for another time.
+    if (passkey && forNow) account.wordsWritten(HOME);
     await ready(made.node);
-    return passkey ? {} : { words: made.words };
+    return passkey && !forNow ? {} : { words: made.words };
   },
 
   async unlock(given: GivenWay) {
@@ -259,6 +280,8 @@ const lifecycle: Record<string, (...args: never[]) => unknown> = {
 
   /** Link this browser with a link from one of the person's computers: what it left at the storage node, opened here. */
   async link(url: string, secret: string, passkey: { id: string; secret: Uint8Array }) {
+    // The link works once, and what it brings would go with the tab: it stays unused, for a window that keeps it.
+    if (forNow) throw new Error('this tab keeps nothing: open the link from your computer in a normal window');
     const { linkToken, openLink } = await import('@weave/node');
     const key = b64u.decode(secret);
     const res = await fetch(`${url}/link/${linkToken(key)}`);
@@ -347,7 +370,8 @@ const lifecycle: Record<string, (...args: never[]) => unknown> = {
     stopReconciling?.();
     await node?.close();
     node = undefined;
-    await wipeDatabases();
+    // In memory, the page's reload after this is all it takes.
+    if (!forNow) await wipeDatabases();
   },
 
   /** Another tab takes over: let go of everything. The page ends this Worker after, and the lock goes with it. */

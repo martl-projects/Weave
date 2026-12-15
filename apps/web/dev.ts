@@ -7,6 +7,7 @@
 // The folders are new each time, so after a restart the browser's account is unknown: clear the site's data.
 // A passkey needs a browser with one (localhost counts as secure); the words work everywhere.
 //
+// MINIFY=1 builds the page as it is published (browser-check.ts does): small files, no source maps.
 // DHT=1 puts the storage node and the person on the real DHT instead: then a contact link of anyone's (your own Weave's)
 // reaches them, as it would from a hosted page. TESTNET=<host:port> puts the person and the relay on a local testnet.
 //
@@ -36,8 +37,11 @@ const dist = join(import.meta.dirname, 'dist');
 const ORIGINS = new Set([`http://localhost:${port}`, `http://127.0.0.1:${port}`]);
 const TYPES: Record<string, string> = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm', '.json': 'application/json', '.css': 'text/css', '.png': 'image/png', '.glb': 'model/gltf-binary' };
 
+/** In front of the Worker for a browser with the cookie nostorage=1: its storage fails as a private window's does. */
+const NO_STORAGE = "Object.defineProperty(navigator.storage, 'getDirectory', { value: async () => { throw new DOMException('The operation failed for an unknown transient reason (e.g. out of memory).', 'UnknownError'); } });\n";
+
 const ROOMS = `http://*.localhost:${port}`;
-await buildWeb(dist, { avatars: true, rooms: `http://{label}.localhost:${port}` });
+await buildWeb(dist, { minify: process.env.MINIFY === '1', avatars: true, rooms: `http://{label}.localhost:${port}` });
 await buildRooms(dist, { web: `http://localhost:${port}`, storage: `http://localhost:${port}` });
 console.log('services:', await buildServices(dist));
 
@@ -198,6 +202,7 @@ const server = createServer(async (req, res) => {
   if (!['app.js', 'worker.js', 'service.js', 'preopen.js', 'sw.js', 'sqlite3.wasm', 'shipped-web.json', 'styles.css', 'manifest.json', 'icon.png', 'icon-192.png', 'lens-transpile.js', 'js-component-bindgen-component.core.wasm', 'js-component-bindgen-component.core2.wasm'].includes(file) && !/^(services|avatar3d)\/[\w./-]+$/.test(file)) return res.writeHead(404).end();
   if (file.includes('..') || !existsSync(join(dist, file))) return res.writeHead(404).end();
   res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream' });
+  if (file === 'worker.js' && /\bnostorage=1/.test(req.headers.cookie ?? '')) res.write(NO_STORAGE);
   createReadStream(join(dist, file)).pipe(res);
 });
 server.on('upgrade', (req, socket, head) => {

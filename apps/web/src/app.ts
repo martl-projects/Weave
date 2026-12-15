@@ -141,6 +141,10 @@ if (diagnose.on) startDiagnose();
  * ground, and a person can't tell a slow start from a broken one. After a while with nothing shown, or when the start
  * threw, the page says how far it came and what went wrong, and offers to load again. Nothing here touches the account.
  */
+/** Opened without storage, on the person's word: everything here goes with the tab (worker.ts, openForNow). */
+let forNow = false;
+let openForNow: () => void = () => {};
+const forNowAsked = new Promise<void>((resolve) => (openForNow = resolve));
 let startStage = 'the account\'s worker starts';
 let startError = '';
 const startStuck = () => {
@@ -164,6 +168,18 @@ const startStuck = () => {
   const again = say('button', de ? 'Neu laden' : 'Load again');
   again.style.cssText = 'font:inherit;padding:8px 14px';
   again.onclick = () => location.reload();
+  if (/NO_STORAGE/.test(startError)) {
+    say('p', de ? 'Du kannst Weave auch nur für diesen Tab öffnen. Dann meldest du dich hier neu an, und beim Schließen oder Neuladen ist in diesem Tab alles weg. Was bis dahin nicht bei deinen anderen Geräten oder am Speicherknoten angekommen ist, geht verloren.' : 'You can also open Weave for this tab only. You sign in anew here, and everything in this tab goes when it closes or loads again. What has not reached your other devices or the storage node by then is lost.').style.marginTop = '14px';
+    const here = say('button', de ? 'Nur für diesen Tab öffnen' : 'Open for this tab only');
+    here.id = 'open-for-now';
+    here.style.cssText = 'font:inherit;padding:8px 14px';
+    here.onclick = () => {
+      startError = '';
+      root.replaceChildren();
+      setTimeout(startStuck, 12_000);
+      openForNow();
+    };
+  }
   // This browser's copy of the account can't be read any more. The account itself is with the person's other devices
   // and the storage node: dropping the copy here and coming in again brings it back. Only on their word.
   if (/SQLITE_(CORRUPT|NOTADB)/.test(startError)) {
@@ -412,15 +428,24 @@ if (taken) {
   worker.terminate();
   showElsewhere();
 }
-const opening = taken ? new Promise<never>(() => {}) : own<{ exists: boolean; ways: string[] }>('open').then((lock) => {
+const opening = taken ? new Promise<never>(() => {}) : own<{ exists: boolean; ways: string[] }>('open').catch(async (error: Error) => {
+  // No storage here: the page says so, and offers to go on without any. Every other failure ends the start.
+  if (!/NO_STORAGE/.test(error.message)) throw error;
+  startFailed(error);
+  await forNowAsked;
+  forNow = true;
+  // Where a browser asks before a tab closes, it asks: there is no way back to what is here.
+  window.addEventListener('beforeunload', (event) => open && event.preventDefault());
+  return own<{ exists: boolean; ways: string[] }>('openForNow');
+}).then((lock) => {
   holding = true;
   // The other tab closed while this one said it was there: this one has it now.
   if (shown) location.reload();
   return lock;
 });
+let open = false;
 const lock = await Promise.race([opening, elsewhere]);
 startStage = 'the account is found, the page loads';
-let open = false;
 let passkey = !!lock?.ways.some((way) => way !== 'words');
 let given: string | undefined;
 
@@ -479,6 +504,7 @@ const takeOver = async (): Promise<void> => {
 
 const web: Bridge['web'] = {
   passkey: () => passkey,
+  forNow: () => forNow,
   takeOver,
   openWebsite: (room) => {
     const origin = websiteOrigin(room.id);
@@ -514,8 +540,9 @@ const web: Bridge['web'] = {
       detach: () => stop(),
     };
   },
-  linking: () => !lock?.exists && sessionStorage.getItem(LINK_KEY) !== null,
-  linkWaiting: () => !!lock?.exists && sessionStorage.getItem(LINK_KEY) !== null,
+  // A link from a computer works once: a tab that keeps nothing doesn't take it (linkWaiting says it's there).
+  linking: () => !forNow && !lock?.exists && sessionStorage.getItem(LINK_KEY) !== null,
+  linkWaiting: () => (forNow || !!lock?.exists) && sessionStorage.getItem(LINK_KEY) !== null,
   // A link pasted rather than opened: the app on an iPhone's home screen is a browser of its own, which a scanned code
   // never reaches (the camera opens Safari).
   // The code on the computer's screen, read here with the camera: what the camera app can't do for the home-screen app.

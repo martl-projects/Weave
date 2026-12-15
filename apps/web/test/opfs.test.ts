@@ -143,6 +143,18 @@ describe("the browser's storage failing for a moment", () => {
     await expect((await worker()).openWasmDatabase('weave.db')).rejects.toThrow(/^NO_STORAGE: .*unknown transient reason/);
   }, 20_000);
 
+  it('says the same when no file opens, and keeps a database in memory for as long as the tab is open', async () => {
+    failing = Infinity;
+    const { openWasmDatabase, openMemoryDatabase } = await worker();
+    await expect(openWasmDatabase('weave.db')).rejects.toThrow(/^NO_STORAGE: /);
+    const db = await openMemoryDatabase();
+    db.exec("CREATE TABLE said (text TEXT); INSERT INTO said VALUES ('for now')");
+    expect(db.prepare('SELECT text FROM said').all()).toEqual([{ text: 'for now' }]);
+    // What an earlier normal window kept isn't touched by it.
+    failing = 0;
+    expect(await kept()).toEqual([{ text: 'still here' }]);
+  }, 20_000);
+
   it('says so when it goes on failing, and has deleted nothing: the next start finds it all', async () => {
     const { openWasmDatabase } = await worker();
     // The check of the browser (a new file) passes, the files that are there don't open.

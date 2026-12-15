@@ -29,7 +29,7 @@ async function until<T>(what: string, ready: () => Promise<T | undefined | false
 }
 
 function startServer(): ChildProcess {
-  return spawn(process.execPath, [join(import.meta.dirname, 'dev.ts')], { env: { ...process.env, PORT: String(PORT) }, stdio: process.env.SERVER_LOG ? 'inherit' : 'ignore' });
+  return spawn(process.execPath, [join(import.meta.dirname, 'dev.ts')], { env: { ...process.env, PORT: String(PORT), MINIFY: '1' }, stdio: process.env.SERVER_LOG ? 'inherit' : 'ignore' });
 }
 
 /** The DevTools protocol, as far as this needs it. */
@@ -212,7 +212,10 @@ try {
   await hints();
   await sleep(500);
   await fetch(`${ORIGIN}/dev/say?text=${encodeURIComponent('hey @Webby')}`, { method: 'POST' });
-  const counted = await until('a count', async () => (await hints()).result?.[0].hints[0]?.tooltip);
+  const counted = await until('a count', async () => (await hints()).result?.[0].hints[0]?.tooltip).catch(async (error: Error) => {
+    const said = events.filter((e) => e.method === 'Runtime.consoleAPICalled' || e.method === 'Runtime.exceptionThrown').map((e) => JSON.stringify(e.params.args ?? e.params.exceptionDetails).slice(0, 300));
+    throw new Error(`${error.message}; the hints: ${JSON.stringify(await hints()).slice(0, 400)}; the page said: ${said.slice(-12).join('\n')}`);
+  });
   passed('Unread counts a mention', counted);
 
   // GitHub's verifier runs here and asks GitHub: octocat's gist is octocat's, and doesn't hold this account's line.
@@ -629,6 +632,78 @@ try {
     await browser.send('Target.disposeBrowserContext', { browserContextId: context });
     browser.close();
     passed('a link pasted, not scanned, links a browser too (the home-screen app on an iPhone)');
+  }
+  // A browser that gives no storage (a private window): its Worker's storage fails as Safari's does. The page says so,
+  // and opens for this tab only when asked; the words are shown at once, the link from a computer isn't taken, and after
+  // a reload nothing is here, but the passkey brings the account back.
+  {
+    const { invite, link } = (await (await fetch(`${ORIGIN}/dev/invite`)).json()) as { invite: string; link: string };
+    const browser = await devtools(((await (await fetch(`http://127.0.0.1:${DEBUG}/json/version`)).json()) as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl);
+    const { browserContextId: context } = (await browser.send('Target.createBrowserContext')) as { browserContextId: string };
+    const { targetId: target } = (await browser.send('Target.createTarget', { url: 'about:blank', browserContextId: context })) as { targetId: string };
+    const tab = await devtools(`ws://127.0.0.1:${DEBUG}/devtools/page/${target}`);
+    await tab.send('Page.enable');
+    await tab.send('Runtime.enable');
+    await tab.send('WebAuthn.enable');
+    await tab.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+    // dev.ts gives this tab a Worker without storage.
+    await tab.send('Network.setCookie', { name: 'nostorage', value: '1', url: ORIGIN });
+    let answered = 0;
+    const answering = setInterval(() => {
+      for (; answered < tab.events.length; answered++) {
+        const { method } = tab.events[answered];
+        // "Leave this page?": yes.
+        if (method === 'Page.javascriptDialogOpening') void tab.send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {});
+      }
+    }, 50);
+    const shows = (what: string, selector: string, ms = 30_000) =>
+      until(what, () => tab.run<boolean>(`!!document.querySelector(${JSON.stringify(selector)})`), ms).catch(async (error: Error) => {
+        throw new Error(`${error.message}; it shows: ${await tab.run<string>(`document.body.innerText.slice(0, 400)`)}`);
+      });
+    const tabCall = <T>(method: string, ...args: unknown[]) => tab.run<{ result?: T; error?: string }>(`window.weave.call(${JSON.stringify(method)}, ...${JSON.stringify(args)})`);
+    await tab.send('Page.navigate', { url: `${ORIGIN}/?invite=${invite}` });
+    await shows('the offer to open for this tab only', '#open-for-now');
+    await tab.run(`document.querySelector('#open-for-now').click()`);
+    await shows('the first screen, saying it keeps nothing', '.first-card .for-now');
+    if (await tab.run<boolean>(`!!document.querySelector('#first-link')`)) throw new Error('it offers a link from a computer, which would be lost with the tab');
+    await tab.run(`document.querySelector('#first-create').click()`);
+    await shows('the name', '#welcome-name');
+    await tab.run(`(() => { const input = document.querySelector('#welcome-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Passing'); input.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.first-btn.primary').click(); })()`);
+    await shows('the words, at once', '.words li');
+    if (await tab.run<string | undefined>(`window.weave.web.laterWords()`)) throw new Error('the words wait for later, which never comes here');
+    await tab.run(`document.querySelector('#wrote').click()`);
+    await sleep(100);
+    await tab.run(`document.querySelector('.buttons button.default').click()`);
+    await shows('the app, saying it keeps nothing', '.app-window .for-now');
+    if (process.env.SHOTS) writeFileSync(join(process.env.SHOTS, 'for-now.png'), Buffer.from(((await tab.send('Page.captureScreenshot')) as { data: string }).data, 'base64'));
+    const joined = await tabCall('joinSpace', link);
+    if (joined.error) throw new Error(`it didn't join: ${joined.error}`);
+    await until('the group', async () => ((await tabCall<Array<{ text: string }>>('messages', 'Climb')).result ?? []).length > 0, 30_000).catch(async (error: Error) => {
+      const said = tab.events.filter((e) => e.method === 'Runtime.consoleAPICalled' || e.method === 'Runtime.exceptionThrown').map((e) => JSON.stringify(e.params.args ?? e.params.exceptionDetails).slice(0, 300));
+      throw new Error(`${error.message}; ${JSON.stringify(await tabCall('messages', 'Climb'))}; the page said: ${said.slice(-15).join('\n')}`);
+    });
+    await tabCall('say', { space: 'Climb', text: 'from a private tab' });
+    await until('the other person', async () => ((await (await fetch(`${ORIGIN}/dev/messages`)).json()) as string[]).includes('from a private tab'));
+    passed('without storage it opens for this tab only, when asked: the words at once, and what it says arrives');
+    // The box of keys follows the group it joined (a moment later); then everything here goes.
+    await sleep(6000);
+    await tab.run(`window.__before = true`);
+    await tab.send('Page.reload');
+    await until('the reload', () => tab.run<boolean>(`!window.__before && !!document.querySelector('#open-for-now')`), 30_000);
+    await tab.run(`document.querySelector('#open-for-now').click()`);
+    await shows('the first screen again', '#first-passkey');
+    await tab.run(`document.querySelector('#first-passkey').click()`);
+    await shows('the account, back by its passkey', '.app-window .for-now');
+    // The box brings the keys; the rest, the name too, comes from the storage node a moment after.
+    await until('its name', async () => (await tabCall<{ name?: string }>('profile')).result?.name === 'Passing', 30_000);
+    await until('what was said before', async () => ((await tabCall<Array<{ text: string }>>('messages', 'Climb')).result ?? []).some((m) => m.text === 'from a private tab'), 30_000);
+    const keys = JSON.stringify((await tabCall('keys')).result ?? '');
+    if (!keys.includes('private tab')) throw new Error(`its key isn't named as a private tab's: ${keys.slice(0, 400)}`);
+    passed('after a reload nothing is left there, and the passkey brings the account back');
+    clearInterval(answering);
+    tab.close();
+    await browser.send('Target.disposeBrowserContext', { browserContextId: context });
+    browser.close();
   }
   close();
   console.log(`\n${steps.length} steps passed`);

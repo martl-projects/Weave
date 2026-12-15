@@ -114,6 +114,8 @@ export interface Bridge {
   web?: {
     /** Whether a passkey opens this browser's account. */
     passkey(): boolean;
+    /** Whether this browser gave no storage and the person opened Weave all the same: everything here goes with the tab. */
+    forNow(): boolean;
     /** Take the account over from the tab that has it open; that tab lets go. */
     takeOver(): Promise<void>;
     /** Open this browser's account: with the words, or without them by asking the passkey. */
