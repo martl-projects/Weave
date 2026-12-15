@@ -45,7 +45,8 @@ async function fromNetwork(cache: Cache, request: Request): Promise<Response> {
   // empty page. Asked this way the browser revalidates by itself, and an unchanged file comes back whole.
   const response = await fetch(request.url, { cache: 'no-cache', credentials: 'same-origin' });
   if (response.status === 304) return (await cache.match(request, { ignoreSearch: true })) ?? fetch(request.url, { cache: 'reload', credentials: 'same-origin' });
-  if (response.ok) await cache.put(request, response.clone());
+  // A device that is nearly full keeps no large files (a service is 12 MB): the page gets its answer all the same.
+  if (response.ok) await cache.put(request, response.clone()).catch((error: Error) => console.warn(`weave: ${new URL(request.url).pathname} isn't kept for a start without a network: ${error.message}`));
   return response;
 }
 
