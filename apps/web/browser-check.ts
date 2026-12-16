@@ -654,6 +654,9 @@ try {
     await tab.send('Page.navigate', { url: link.replace(/^https?:\/\/[^/]+/, ORIGIN) });
     await shows('the invitation', '#first-join');
     await shot('join.png');
+    const legal = await tab.run<string[]>(`[...document.querySelectorAll('.legal-line a')].map((a) => a.href + ' ' + a.target)`);
+    if (!/^https:\/\/martl\.io\/(privacy|datenschutz)\/ _blank$/.test(legal[0] ?? '') || !/^https:\/\/martl\.io\/(en\/imprint|impressum)\/ _blank$/.test(legal[1] ?? '')) throw new Error(`the privacy policy and the imprint aren't there: ${legal.join(', ')}`);
+    passed('who comes by a link finds the privacy policy and the imprint before an account is made');
     // Put away once, as a person does.
     await tab.run(`(() => { const c = navigator.credentials, create = c.create.bind(c); c.create = async () => { c.create = create; throw new DOMException('put away', 'NotAllowedError'); }; })()`);
     await tab.run(`(() => { const input = document.querySelector('#welcome-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Newbie'); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);

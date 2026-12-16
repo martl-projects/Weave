@@ -12,7 +12,7 @@ import { mayShare, ShareAdd, ShareBar, ShareMark, startShare, stopShare, useShar
 import { joinLinkOf, ONBOARD_IN_TEXT, OnboardLinkDialog, openOnboardLink, QuickRoute, QuickStarts } from './onboardlinks.tsx';
 import { AppBadge, HintSigns, NoticeSwitch, NotificationSettings, startNotifications, useHints, type Shown } from './notify.tsx';
 import { MarksSettings } from './marks.tsx';
-import { Elsewhere, ForNowBar, KeysView, Onboarding, Unlock } from './keys.tsx';
+import { Elsewhere, ForNowBar, KeysView, LegalLine, Onboarding, Unlock } from './keys.tsx';
 import { AgentAsks, AgentsOffer } from './agents.tsx';
 import { PhoneConnecting, PhoneNotConnected, PhonePairing } from './phones.tsx';
 import { BackupPost, HomeFeed } from './home.tsx';
@@ -1021,6 +1021,7 @@ function MeView({ me, open, look }: { me: Profile; open(dialog: Dialog): void; l
           ))}
         </select>
       </div>
+      <LegalLine />
     </Page>
   );
 }

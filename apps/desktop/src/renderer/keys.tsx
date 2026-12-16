@@ -75,8 +75,38 @@ function FirstStage({ children }: { children: React.ReactNode }) {
           <span className="coral">{t('brand.build')}</span> · <span className="yellow">{t('brand.share')}</span> · <span className="mint">{t('brand.belong')}</span>
         </p>
         {children}
+        <LegalLine first />
       </main>
     </div>
+  );
+}
+
+/** Where Weave's privacy policy and imprint are, in the language it speaks here. */
+const LEGAL = {
+  de: { privacy: 'https://martl.io/datenschutz/', imprint: 'https://martl.io/impressum/' },
+  en: { privacy: 'https://martl.io/privacy/', imprint: 'https://martl.io/en/imprint/' },
+};
+
+/** The privacy policy and the imprint, one click away; before an account is made also who Weave is for (from 16). It informs and asks for no consent, so there is nothing to tick. */
+export function LegalLine({ first }: { first?: boolean }) {
+  const { t, lang } = useTexts();
+  const at = LEGAL[lang === 'de' ? 'de' : 'en'];
+  return (
+    <p className="small legal-line">
+      {first && (
+        <>
+          {t('legal.first')}
+          <br />
+        </>
+      )}
+      <a href={at.privacy} target="_blank" rel="noopener noreferrer">
+        {t('legal.privacy')}
+      </a>
+      {' · '}
+      <a href={at.imprint} target="_blank" rel="noopener noreferrer">
+        {t('legal.imprint')}
+      </a>
+    </p>
   );
 }
 
@@ -559,6 +589,7 @@ export function Onboarding({ onDone }: { onDone(): void }) {
           {t('onboard.create')}
         </button>
       </div>
+      <LegalLine first />
     </form>,
   );
 }
@@ -1581,6 +1612,7 @@ export function KeysView() {
       {dialog?.kind === 'rotate' && (
         <WordsDialog title={t('keys.rotate')} intro={t('keys.rotate.intro')} encryption onSubmit={(input) => attempt(() => api('rotateRoot', input).then(bump), t('keys.rotated'))} onClose={() => setDialog(undefined)} />
       )}
+      <LegalLine />
     </Page>
   );
 }
