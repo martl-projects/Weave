@@ -80,6 +80,26 @@ function FirstStage({ children }: { children: React.ReactNode }) {
   );
 }
 
+type PasskeyTrouble = 'stopped' | 'again' | 'none';
+
+/** Weave Web, under the button that makes an account: that the device asks for its passkey, or what went wrong with it and the way on. */
+function PasskeyHelp({ trouble, busy, withWords }: { trouble?: PasskeyTrouble; busy: boolean; withWords(): void }) {
+  const { t } = useTexts();
+  if (!trouble) return <p className="small muted first-other">{t('web.passkey.how')}</p>;
+  return (
+    <>
+      <p className="notice" id="passkey-trouble">
+        {t(trouble === 'again' ? 'web.passkey.again' : trouble === 'stopped' ? 'web.passkey.stopped' : 'web.passkey.none')}
+      </p>
+      <p className="first-other small">
+        <button type="button" id="without-passkey" className="link" disabled={busy} onClick={withWords}>
+          {t('web.passkey.without')}
+        </button>
+      </p>
+    </>
+  );
+}
+
 /** First start: a name, then the words to write down; or restore from words you already have; or a company account. */
 export function Onboarding({ onDone }: { onDone(): void }) {
   const { t } = useTexts();
@@ -117,6 +137,8 @@ export function Onboarding({ onDone }: { onDone(): void }) {
   // A backup file to restore from, with the words: then nobody else has to be online.
   const [backupFile, setBackupFile] = useState('');
   const [busy, setBusy] = useState(false);
+  // Weave Web: what kept the passkey from being made, at the last try.
+  const [trouble, setTrouble] = useState<PasskeyTrouble>();
   // Weave Web with a link that invites: Already on Weave? Sign in shows the ways in instead of Join.
   const [signingIn, setSigningIn] = useState(false);
   // Weave Web opened with an onboarding link: who invites to what.
@@ -367,12 +389,22 @@ export function Onboarding({ onDone }: { onDone(): void }) {
       </form>,
     );
 
-  // A new account: the name given, a passkey where the browser has one; then its words, now or (with a passkey) later.
-  const makeAccount = async () => {
+  // A new account: the name given, and on Weave Web a passkey, which is all it asks for. Without one nothing is made
+  // until the person tries again or asks for the 24 words instead (PasskeyHelp).
+  const makeAccount = async (withWords = false) => {
     setBusy(true);
-    const created = await attempt(() => bridge.init(name).then((recovery) => ({ recovery })));
+    const created = await attempt(() =>
+      bridge.init(name, withWords).then(
+        (recovery) => ({ recovery }),
+        (error: Error & { trouble?: PasskeyTrouble }) => {
+          if (!error.trouble) throw error;
+          setTrouble(error.trouble);
+          return undefined;
+        },
+      ),
+    );
     setBusy(false);
-    if (!created) return; // failed; the toast says why
+    if (!created) return; // failed; the toast says why, or the help under the button
     if (created.recovery) setWords(created.recovery);
     else onDone();
   };
@@ -408,9 +440,10 @@ export function Onboarding({ onDone }: { onDone(): void }) {
           </div>
           <div className="first-ways">
             <button id="first-join" className="first-btn primary" disabled={busy || !name.trim()}>
-              <Icon name="lock" /> {t('web.join')}
+              <Icon name="lock" /> {t(trouble === 'again' ? 'web.passkey.confirm' : trouble ? 'web.passkey.retry' : 'web.join')}
             </button>
           </div>
+          <PasskeyHelp trouble={trouble} busy={busy} withWords={() => void makeAccount(true)} />
           <p className="first-other small">
             {t('web.join.have')}{' '}
             <button type="button" className="link" onClick={() => setSigningIn(true)}>
@@ -482,9 +515,10 @@ export function Onboarding({ onDone }: { onDone(): void }) {
           )}
           <div className="first-ways">
             <button className="first-btn primary" disabled={busy || !name.trim()}>
-              <Icon name="lock" /> {t('onboard.create')}
+              <Icon name="lock" /> {t(trouble === 'again' ? 'web.passkey.confirm' : trouble ? 'web.passkey.retry' : 'onboard.create')}
             </button>
           </div>
+          <PasskeyHelp trouble={trouble} busy={busy} withWords={() => void makeAccount(true)} />
           <p className="first-other small">
             <button type="button" className="link" onClick={() => setMode('start')}>
               {t('button.back')}

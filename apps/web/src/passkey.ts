@@ -42,8 +42,44 @@ export function passkeyLabel(who: string): string {
   return `${who} · ${where}${app} · ${new Date().toLocaleDateString()}`;
 }
 
-/** A new passkey for this site. Some give the value right away, others only when asked. */
-export async function makePasskey(name: string): Promise<PasskeySecret> {
+/**
+ * What kept a newcomer from a passkey: `stopped` (put away, or the browser wanted a fresh tap), `again` (made, and the
+ * browser wants one more tap before it gives its value), `none` (this browser, or what keeps its passkeys, has none
+ * that opens an account).
+ */
+export type PasskeyTrouble = 'stopped' | 'again' | 'none';
+
+export class PasskeyError extends Error {
+  trouble: PasskeyTrouble;
+  /** The passkey that was made and waits for its tap (`again`). */
+  id?: string;
+  constructor(trouble: PasskeyTrouble, message: string, id?: string) {
+    super(message);
+    this.trouble = trouble;
+    this.id = id;
+  }
+}
+
+/** A refusal a new tap may turn around: the person put it away, it took too long, or no tap was fresh enough. */
+const refused = (error: unknown): boolean => (error as { name?: string } | null)?.name === 'NotAllowedError';
+
+/**
+ * A newcomer's passkey, or a PasskeyError that says what to do next: never an account without one unasked. Call it on
+ * the tap itself, before anything is awaited: Safari asks only then. `waiting`: one made before, waiting for its tap.
+ */
+export async function newPasskey(name: string, waiting?: string): Promise<PasskeySecret> {
+  if (typeof PublicKeyCredential === 'undefined') throw new PasskeyError('none', 'this browser has no passkeys');
+  try {
+    return waiting ? await askPasskey(waiting) : await makePasskey(name, true);
+  } catch (error) {
+    if (error instanceof PasskeyError) throw error;
+    const message = (error as Error).message;
+    throw refused(error) ? new PasskeyError(waiting ? 'again' : 'stopped', message, waiting) : new PasskeyError('none', message);
+  }
+}
+
+/** A new passkey for this site. Some give the value right away, others only when asked. `keep`: refused that, it stays and waits (PasskeyError `again`). */
+export async function makePasskey(name: string, keep = false): Promise<PasskeySecret> {
   const credential = (await navigator.credentials.create({
     publicKey: {
       rp: { name: 'Weave' },
@@ -65,6 +101,7 @@ export async function makePasskey(name: string): Promise<PasskeySecret> {
   try {
     return await askPasskey(id);
   } catch (error) {
+    if (keep && refused(error)) throw new PasskeyError('again', (error as Error).message, id);
     // Made, but it opens nothing (no PRF here): it shouldn't wait in the keychain to be picked later. Browsers that can
     // take a hint remove it.
     const signal = (PublicKeyCredential as unknown as { signalUnknownCredential?(o: { rpId: string; credentialId: string }): Promise<void> }).signalUnknownCredential;

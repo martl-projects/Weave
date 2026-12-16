@@ -633,6 +633,61 @@ try {
     browser.close();
     passed('a link pasted, not scanned, links a browser too (the home-screen app on an iPhone)');
   }
+  // A newcomer with a link that invites: a name and a passkey, nothing else. One put away makes no account and shows no
+  // words; tried again, they are in, in the project, and their words wait for the next visit.
+  {
+    const { link } = await fetch(`${ORIGIN}/dev/onboard`).then(async (r) => ({ link: JSON.stringify(await r.json()).match(/https?:[^"]*\/j\/[^"]+/)![0] }));
+    const browser = await devtools(((await (await fetch(`http://127.0.0.1:${DEBUG}/json/version`)).json()) as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl);
+    const { browserContextId: context } = (await browser.send('Target.createBrowserContext')) as { browserContextId: string };
+    const { targetId: target } = (await browser.send('Target.createTarget', { url: 'about:blank', browserContextId: context })) as { targetId: string };
+    const tab = await devtools(`ws://127.0.0.1:${DEBUG}/devtools/page/${target}`);
+    await tab.send('Page.enable');
+    await tab.send('Runtime.enable');
+    await tab.send('WebAuthn.enable');
+    await tab.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+    const shows = (what: string, selector: string) =>
+      until(what, () => tab.run<boolean>(`!!document.querySelector(${JSON.stringify(selector)})`), 30_000).catch(async (error: Error) => {
+        throw new Error(`${error.message}; it shows: ${await tab.run<string>(`document.body.innerText.slice(0, 500)`)}`);
+      });
+    const shot = async (name: string) => process.env.SHOTS && writeFileSync(join(process.env.SHOTS, name), Buffer.from(((await tab.send('Page.captureScreenshot')) as { data: string }).data, 'base64'));
+    await tab.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+    await tab.send('Page.navigate', { url: link.replace(/^https?:\/\/[^/]+/, ORIGIN) });
+    await shows('the invitation', '#first-join');
+    await shot('join.png');
+    // Put away once, as a person does.
+    await tab.run(`(() => { const c = navigator.credentials, create = c.create.bind(c); c.create = async () => { c.create = create; throw new DOMException('put away', 'NotAllowedError'); }; })()`);
+    await tab.run(`(() => { const input = document.querySelector('#welcome-name'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, 'Newbie'); input.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await sleep(100);
+    await tab.run(`document.querySelector('#first-join').click()`);
+    await shows('what to do about the passkey', '#passkey-trouble');
+    await shot('join-again.png');
+    if (await tab.run<boolean>(`!!document.querySelector('.words')`)) throw new Error('the words came unasked');
+    await tab.run(`document.querySelector('#first-join').click()`);
+    await shows('the app', '.app-window');
+    await until('the project of the link', () => tab.run<boolean>(`/^#\\/(p|play)\\//.test(location.hash)`), 30_000);
+    await shot('joined.png');
+    if (await tab.run<boolean>(`!!document.querySelector('.words')`)) throw new Error('the words came after all');
+    await tab.run(`sessionStorage.removeItem('weave.focus'), location.hash = '#/'`);
+    await sleep(1500);
+    if (await tab.run<boolean>(`!!document.querySelector('a.notice[href="#/keys"]')`)) throw new Error('the words are asked for in the first visit');
+    if (!(await tab.run<string | undefined>(`window.weave.web.laterWords()`))) throw new Error('the words are gone');
+    passed('a link that invites takes a name and a passkey, nothing else; a passkey put away is asked for again');
+    await tab.run(`window.__before = true`);
+    await tab.send('Page.reload');
+    await until('the reload', () => tab.run<boolean>(`!window.__before && (!!document.querySelector('#unlock-passkey') || !!document.querySelector('.app-window'))`), 30_000);
+    await until('the account open', async () => {
+      if (await tab.run<boolean>(`!!document.querySelector('.app-window')`)) return true;
+      await tab.run(`document.querySelector('#unlock-passkey:not(:disabled)')?.click()`);
+      return false;
+    }, 30_000);
+    await tab.run(`location.hash = '#/'`);
+    await shows('the reminder of the words', 'a.notice[href="#/keys"]');
+    passed('the next visit reminds them of their words');
+    tab.close();
+    await browser.send('Target.disposeBrowserContext', { browserContextId: context });
+    browser.close();
+  }
+
   // A browser that gives no storage (a private window): its Worker's storage fails as Safari's does. The page says so,
   // and opens for this tab only when asked; the words are shown at once, the link from a computer isn't taken, and after
   // a reload nothing is here, but the passkey brings the account back.

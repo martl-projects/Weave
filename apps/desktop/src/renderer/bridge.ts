@@ -36,7 +36,8 @@ export interface Bridge {
   /** Start the daemon again; restart also ends one that holds the home but doesn't answer. Not in the browser preview. */
   reconnect?(restart: boolean): Promise<void>;
   /** Create the identity; resolves to the recovery words, shown once. */
-  init(name: string): Promise<string | undefined>;
+  /** `withWords`: on Weave Web, without a passkey, on the person's word. A passkey that isn't made throws with its `trouble`. */
+  init(name: string, withWords?: boolean): Promise<string | undefined>;
   /** Set this computer up from the recovery words; with a backup file (its path), everything it holds comes back too, with no network. */
   restore(words: string, backup?: string): Promise<void>;
   /** A phone with a node of its own: its account comes with the words, or with a link from one of the person's computers. */
@@ -116,6 +117,8 @@ export interface Bridge {
     passkey(): boolean;
     /** Whether this browser gave no storage and the person opened Weave all the same: everything here goes with the tab. */
     forNow(): boolean;
+    /** Whether the account was made on this page just now. */
+    newcomer(): boolean;
     /** Take the account over from the tab that has it open; that tab lets go. */
     takeOver(): Promise<void>;
     /** Open this browser's account: with the words, or without them by asking the passkey. */
