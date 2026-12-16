@@ -134,15 +134,15 @@ const relayOf = (url: string): string => url.replace(/^ws/, 'http').replace(/\/s
 
 /**
  * Pushes to this browser while Weave is closed (docs/web-push.md, stage 3): with a subscription, the node keeps an
- * address and a key for each place, sealed to those who manage it. Notices this node sends go out through its own
- * storage node, the one place the page's CSP lets it reach (so only to addresses there, for now).
+ * address and a key for each place, said to those in it. Notices this node sends go out through its own
+ * storage node, the one place the page's CSP lets it reach; that one hands on what is for an address at another.
  */
 async function startPushes(opened: WeaveNode, off = false): Promise<void> {
   const keys = await import('./pushkey.ts');
   opened.pushTargets.setSender(async (target, message) => {
     const here = storageUrl();
-    if (!here || relayOf(here) !== target.relay) return;
-    await withStorage((client) => client.pushForward(target.address, message.sealed));
+    if (!here) return;
+    await withStorage((client) => client.pushForward(target.address, message.sealed, relayOf(here) === target.relay ? undefined : target.relay));
   });
   const subscription = off ? undefined : await keys.loadSubscription().catch(() => undefined);
   if (!subscription) return opened.pushTargets.setHost(undefined);
@@ -155,7 +155,7 @@ async function startPushes(opened: WeaveNode, off = false): Promise<void> {
       const here = storageUrl();
       return key && here ? { relay: relayOf(here), address: key.address, key: key.did } : undefined;
     },
-    givenIn: async (space) => Object.keys(await keys.loadPlace(space)) as Array<`did:key:z${string}`>,
+    givenIn: async (space) => Object.keys(await keys.loadPlace(space)) as Array<`did:key:z${string}` | 'everyone'>,
     make: async (space, to) => {
       const here = storageUrl();
       const sub = await keys.loadSubscription();

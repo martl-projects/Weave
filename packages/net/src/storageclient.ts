@@ -299,6 +299,11 @@ export class StorageClient {
     return (await this.#ask({ t: 'push.subscribe', apns: token, ...(sandbox ? { sandbox: true } : {}) })).address as string;
   }
 
+  /** This account's push addresses there (a storage node from before 15.12.2026 doesn't say). */
+  async pushList(): Promise<string[]> {
+    return (await this.#ask({ t: 'push.list' })).addresses as string[];
+  }
+
   async pushDrop(address: string): Promise<void> {
     await this.#ask({ t: 'push.drop', address });
   }
@@ -308,9 +313,9 @@ export class StorageClient {
     await this.#ask({ t: 'push.self', address, sealed: sealed as Record<string, unknown>, ...(after ? { after } : {}) });
   }
 
-  /** A push to someone's address at this storage node, from this account (docs/web-push.md, stage 3). */
-  async pushForward(address: string, sealed: unknown): Promise<void> {
-    await this.#ask({ t: 'push.forward', address, sealed: sealed as Record<string, unknown> });
+  /** A push to someone's address, from this account: at this storage node, or at another one (`relay`) it is handed to. */
+  async pushForward(address: string, sealed: unknown, relay?: string): Promise<void> {
+    await this.#ask({ t: 'push.forward', address, sealed: sealed as Record<string, unknown>, ...(relay ? { relay } : {}) });
   }
 
   async usage(): Promise<StorageUsage> {

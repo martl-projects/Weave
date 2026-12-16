@@ -39,9 +39,12 @@ public final class WeaveNode {
     public struct Network {
         public var bootstrap: [String]
         public var relay: String?
-        public init(bootstrap: [String], relay: String? = nil) {
+        /// The storage node the phone takes an account at for its pushes; without one a network of its own has none.
+        public var storage: String?
+        public init(bootstrap: [String], relay: String? = nil, storage: String? = nil) {
             self.bootstrap = bootstrap
             self.relay = relay
+            self.storage = storage
         }
     }
 
@@ -69,7 +72,9 @@ public final class WeaveNode {
 
     /// Start the node with its home in `home` (made if it isn't there; by default the app's Application Support). An
     /// account that is there opens; without one, `state()` says so and `restore` brings one.
-    public func start(home: URL? = nil, network: Network? = nil) throws {
+    /// `shared`: a folder the app shares with its notification extension (an app group's). The node keeps the push
+    /// keys there and nothing else, so the extension can open a notice while the app is closed.
+    public func start(home: URL? = nil, network: Network? = nil, shared: URL? = nil, pushNode: URL? = nil) throws {
         guard worklet == nil else { return }
         guard let url = Bundle.module.url(forResource: "worklet.ios", withExtension: "bundle"),
               let source = try? Data(contentsOf: url),
@@ -87,6 +92,8 @@ public final class WeaveNode {
         var first: [String: Any] = ["op": "start", "dir": dir, "appNet": true]
         // The key of this device that seals the home's key: in the Keychain, never in a backup or on another device.
         if let key = WeaveNode.deviceKey() { first["deviceKey"] = key.base64EncodedString() }
+        if let shared { first["shared"] = shared.path }
+        if let pushNode { first["pushNode"] = pushNode.absoluteString }
         if let network {
             first["bootstrap"] = network.bootstrap.compactMap { address -> [String: Any]? in
                 let parts = address.split(separator: ":")
@@ -94,6 +101,7 @@ public final class WeaveNode {
                 return ["host": String(parts[0]), "port": port]
             }
             if let relay = network.relay { first["relay"] = relay }
+            if let storage = network.storage { first["storage"] = storage }
         }
         send(first)
     }
@@ -103,6 +111,16 @@ public final class WeaveNode {
     public func resume() {
         worklet?.resume()
         send(["op": "wake"])
+    }
+
+    /// Apple's token for pushes to this app (from `didRegisterForRemoteNotificationsWithDeviceToken`), or nil when
+    /// the person turned them off: the node registers it at its storage node and hands out addresses to push to. A
+    /// phone without an account at a storage node takes one at Weave Web's, which then holds its places, sealed.
+    /// `sandbox`: a development build, whose pushes go through Apple's sandbox.
+    public func push(token: Data?, sandbox: Bool) {
+        var message: [String: Any] = ["op": "push", "sandbox": sandbox]
+        if let token { message["token"] = token.map { String(format: "%02x", $0) }.joined() }
+        send(message)
     }
 
     // MARK: - Asking the node

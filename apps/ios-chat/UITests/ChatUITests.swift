@@ -15,6 +15,8 @@ final class ChatUITests: XCTestCase {
         let link = try XCTUnwrap(said["WEAVE_LINK"], "started without a link: run test/simulator.test.ts")
         let app = XCUIApplication()
         // A network of the check's own, or the public one.
+        // A check asks nobody for notifications: iOS's question would stand over the screens it looks at.
+        app.launchEnvironment["WEAVE_CHECK"] = "1"
         if let bootstrap = said["WEAVE_BOOTSTRAP"], !bootstrap.isEmpty { app.launchEnvironment["WEAVE_BOOTSTRAP"] = bootstrap }
         app.launch()
 

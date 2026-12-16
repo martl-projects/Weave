@@ -149,6 +149,13 @@ export class Own {
   #bootstrap?: Array<{ host: string; port: number }>;
   /** The storage node whose relay the node goes through when it reaches no peer: Weave Web's, or a check's own. */
   #relay?: string;
+  /** The storage node whose account the phone takes for its pushes: Weave Web's, or a check's own. */
+  #storage?: string;
+  /**
+   * The app's own notification node (docs/push-protocol.md): whoever makes an app of their own with WeaveNode has
+   * Apple's key for it, and runs the storage node that has it. Without one: the one that holds the phone's places.
+   */
+  #pushNode?: string;
   #shipped?: string;
   #node?: WeaveNode;
   #stopReconciling?: () => void;
@@ -157,6 +164,10 @@ export class Own {
   #shared?: string;
   /** The app's registration at Apple, once it said so. */
   #apple?: { token: string; sandbox: boolean };
+  /** The app said that the person wants no pushes (not just: nothing said yet). */
+  #refused = false;
+  /** One look at the pushes after the other. */
+  #pushing?: Promise<void>;
   // A node of its own has its own account at a storage node (a browser's has one from the start, a paired phone none).
   #allowed: ReadonlySet<string> = new Set([...webMethods(PHONE_METHODS), 'heldAt', 'holdAt', 'stopHolding', ...OWN_MORE]);
   /** Where boards' client services' views are served on this phone, and the screen's connections to it. */
@@ -239,7 +250,7 @@ export class Own {
     this.#watching = new AbortController();
     void node.watch((item) => this.#deps.send({ event: item }), this.#watching.signal);
     this.#stopReconciling = keepReconciling(node);
-    this.#pushes();
+    this.#pushesSoon();
     // Without a network the screens work on what the phone has; it looks again when the app comes to the front.
     void node.goOnline().catch((error: Error) => console.error(`weave: not online: ${error.message}`));
   }
@@ -247,20 +258,48 @@ export class Own {
   /**
    * Pushes while the app is closed (docs/web-push.md, stage 5): with the app's registration at Apple, the node keeps an
    * address and a key for each place, in a file the notification extension reads (packages/node pushfile.ts). Without
-   * one, every address is taken back.
+   * one, every address is taken back. The addresses are at the storage node that holds this phone's places: one that
+   * has none yet takes an account there, which also keeps what is said while the phone is away.
    */
-  #pushes(): void {
+  async #pushes(): Promise<void> {
     const node = this.#node;
     if (!node) return;
     const apple = this.#apple;
+    // A check on a network of its own takes an account only where it says.
+    if (apple && !this.#pushNode && !node.holder() && (this.#storage || !this.#bootstrap?.length)) {
+      const held = await node.holdAt(this.#storage ? { storage: this.#storage } : {});
+      console.log(`weave: [pushes] this phone's places are held at ${new URL(held.storage).host} now`);
+      if (this.#node !== node || this.#apple !== apple) return;
+    }
     const file = join(this.#shared ?? this.#dir!, 'push.json');
     // Written whole or not at all: the extension may read while this writes.
     const write = (text: string) => {
       writeFileSync(file + '.part', text);
       renameSync(file + '.part', file);
     };
-    const host = apple && filePushHost({ read: () => (existsSync(file) ? String(readFileSync(file, 'utf8')) : undefined), write, ask: (act) => node.atHolder(act), relay: () => node.holder()?.storage, token: apple.token, sandbox: apple.sandbox });
-    void node.pushTargets.setHost(host).catch((error: Error) => console.error('weave: pushes: ' + error.message));
+    const read = () => (existsSync(file) ? String(readFileSync(file, 'utf8')) : undefined);
+    const own = this.#pushNode;
+    const hostFor = (at: { token: string; sandbox: boolean }) => filePushHost({ read, write, ...(own ? { ask: (act) => node.pushAccount.ask(own, act), relay: () => own } : { ask: (act) => node.atHolder(act), relay: () => node.holder()?.storage }), token: at.token, sandbox: at.sandbox });
+    if (apple) return node.pushTargets.setHost(hostFor(apple));
+    // Turned off in iOS's settings while the app was closed: what an earlier start gave out is taken back too.
+    const given = this.#refused && !node.pushTargets.on ? this.#givenBefore(read()) : undefined;
+    if (given) await node.pushTargets.setHost(hostFor(given));
+    await node.pushTargets.setHost(undefined);
+  }
+
+  /** The registration a file's addresses were made for, if it has any. */
+  #givenBefore(text: string | undefined): { token: string; sandbox: boolean } | undefined {
+    try {
+      const kept = JSON.parse(text ?? '{}') as { keys?: object; at?: { token: string; sandbox: boolean } };
+      return kept.at && Object.keys(kept.keys ?? {}).length ? kept.at : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Again from the start: a phone without a network, say, gets there when the app is in front the next time. */
+  #pushesSoon(): void {
+    this.#pushing = (this.#pushing ?? Promise.resolve()).then(() => this.#pushes()).catch((error: Error) => console.error('weave: [pushes] ' + error.message));
   }
 
   async #do(op: unknown, message: Record<string, unknown>): Promise<unknown> {
@@ -270,6 +309,8 @@ export class Own {
       this.#appNet = message.appNet === true;
       if (typeof message.shared === 'string' && message.shared) this.#shared = message.shared;
       if (typeof message.relay === 'string' && message.relay) this.#relay = message.relay;
+      if (typeof message.storage === 'string' && message.storage) this.#storage = message.storage;
+      if (typeof message.pushNode === 'string' && message.pushNode) this.#pushNode = new URL(message.pushNode).origin;
       // A check doesn't wait as long as a phone does before it takes the relay.
       if (typeof message.relayAfterMs === 'number') WeaveNode.relayAfterMs = message.relayAfterMs;
       mkdirSync(this.#dir, { recursive: true });
@@ -290,7 +331,8 @@ export class Own {
     if (op === 'push') {
       const token = typeof message.token === 'string' && /^[0-9a-f]{64,200}$/.test(message.token) ? message.token : undefined;
       this.#apple = token ? { token, sandbox: message.sandbox === true } : undefined;
-      this.#pushes();
+      this.#refused = !token;
+      this.#pushesSoon();
       return;
     }
     const dir = this.#dir;
@@ -339,7 +381,7 @@ export class Own {
         const node = this.#node;
         if (!node) throw new Error('this phone has no account yet');
         // The places' push addresses are taken back at the relay, if it answers in time; their keys go with the file.
-        await Promise.race([node.pushTargets.setHost(undefined).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 5000))]);
+        await Promise.race([node.pushTargets.setHost(undefined).then(() => node.pushAccount.leave()).catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 5000))]);
         await this.close();
         rmSync(join(this.#shared ?? dir, 'push.json'), { force: true });
         rmSync(dir, { recursive: true, force: true });
@@ -377,6 +419,8 @@ export class Own {
       }
       case 'wake': {
         void this.#node?.goOnline().catch(() => {});
+        // The phone may have had no network when it wanted its account at the storage node.
+        if (this.#apple && this.#node && !this.#node.pushTargets.on) this.#pushesSoon();
         return;
       }
       default:

@@ -1,4 +1,5 @@
 import UIKit
+import UserNotifications
 import WeaveNode
 
 /// Weave Chat: the person's groups and chats, native, on a node of the app's own (WeaveNode). The app is one more of
@@ -31,7 +32,12 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
             // A check's own network instead of the public one (the simulator check, test/simulator.test.ts): only a
             // launch from Xcode or simctl can say this.
             let bootstrap = ProcessInfo.processInfo.environment["WEAVE_BOOTSTRAP"]?.split(separator: ",").map(String.init)
-            try node.start(network: bootstrap.map { WeaveNode.Network(bootstrap: $0) })
+            // The folder shared with the notification extension: the node keeps the push keys there, nothing else.
+            let shared = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: AppDelegate.group)
+            if shared == nil { Log.say("chat: no shared folder (\(AppDelegate.group)): pushes can't be opened while the app is closed") }
+            let storage = ProcessInfo.processInfo.environment["WEAVE_STORAGE"]
+            try node.start(network: bootstrap != nil || storage != nil ? WeaveNode.Network(bootstrap: bootstrap ?? [], storage: storage) : nil, shared: shared)
+            UNUserNotificationCenter.current().delegate = self
         } catch {
             show(StartViewController(problem: error.localizedDescription))
             return true
@@ -50,6 +56,92 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     /// The screen under everything: the chats with an account, the start without one.
     func show(_ root: UIViewController) {
         window?.rootViewController = UINavigationController(rootViewController: root)
+        guard root is ChatsViewController else { return }
+        // With an account there is something to be told of: asked once, then Apple's token goes to the node.
+        askForPushes()
+        if let waiting = opening {
+            opening = nil
+            open(waiting)
+        }
+    }
+
+    // MARK: - Notifications
+
+    /// The app group the notification extension reads the push keys from (WeaveChat.entitlements).
+    static let group = "group.app.weave.chat"
+    /// Where a tapped notification leads, kept until the chats are there (a tap may start the app).
+    private var opening: [String: Any]?
+
+    /// The person's yes to notifications (iOS asks once), then the app's registration at Apple.
+    private func askForPushes() {
+        // Not in a check (UITests): iOS's question would stand over the screens it looks at, and a simulator gets no
+        // token from Apple. A check of the pushes says one of its own.
+        let said = ProcessInfo.processInfo.environment
+        if let token = said["WEAVE_PUSH_TOKEN"], !token.isEmpty {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, _ in
+                Log.say("chat [pushes] a check's token, \(granted ? "allowed" : "not allowed")")
+                DispatchQueue.main.async { AppDelegate.node.push(token: Data(token.utf8), sandbox: true) }
+            }
+            return
+        }
+        guard said["WEAVE_CHECK"] == nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
+            Log.say("chat [pushes] \(granted ? "allowed" : "not allowed")\(error.map { ": \($0.localizedDescription)" } ?? "")")
+            DispatchQueue.main.async {
+                if granted { UIApplication.shared.registerForRemoteNotifications() } else { AppDelegate.node.push(token: nil, sandbox: AppDelegate.sandbox) }
+            }
+        }
+    }
+
+    /// A build from Xcode talks to Apple's sandbox; one from the store to the real thing.
+    private static var sandbox: Bool {
+        #if DEBUG
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Log.say("chat [pushes] Apple gave a token (\(deviceToken.count) bytes\(AppDelegate.sandbox ? ", sandbox" : ""))")
+        AppDelegate.node.push(token: deviceToken, sandbox: AppDelegate.sandbox)
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        // A simulator, a build signed without the push entitlement, or Apple not reached: the app works on, and what
+        // was given out for the token before stays.
+        Log.say("chat [pushes] no token from Apple: \(error.localizedDescription)")
+    }
+
+    /// The chat a notification is about (its `open`, as the sender's node wrote it): shown over the list.
+    private func open(_ where: [String: Any]) {
+        guard let id = (`where`["space"] as? [String: Any])?["id"] as? String else { return }
+        guard let navigation = window?.rootViewController as? UINavigationController, navigation.viewControllers.first is ChatsViewController else {
+            opening = `where`
+            return
+        }
+        Task { @MainActor in
+            let node = AppDelegate.node
+            var next: UIViewController?
+            if let spaces: [Space] = try? await node.call("spaces"), let space = spaces.first(where: { $0.id == id }) {
+                next = ChatViewController(space: space, title: space.name, direct: false)
+            } else if let directs: [Direct] = try? await node.call("chats"), let direct = directs.first(where: { $0.space.id == id }) {
+                next = ChatViewController(space: direct.space, title: direct.peer.name ?? String(direct.peer.did.suffix(8)), direct: true)
+            }
+            guard let next else { return Log.say("chat [pushes] the place of a notification isn't here") }
+            navigation.dismiss(animated: false)
+            navigation.popToRootViewController(animated: false)
+            navigation.pushViewController(next, animated: true)
+        }
+    }
+
+    /// What was told of a place goes from the notification centre once the person has it open.
+    static func clearNotifications(of space: String) {
+        let center = UNUserNotificationCenter.current()
+        center.getDeliveredNotifications { delivered in
+            let read = delivered.filter { $0.request.content.threadIdentifier == space }.map(\.request.identifier)
+            if !read.isEmpty { center.removeDeliveredNotifications(withIdentifiers: read) }
+        }
     }
 
     func applicationDidEnterBackground(_ application: UIApplication) {
@@ -60,6 +152,19 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     func applicationWillEnterForeground(_ application: UIApplication) {
         Log.say("chat: to the front again")
         AppDelegate.node.resume()
+    }
+}
+
+extension AppDelegate: UNUserNotificationCenterDelegate {
+    /// A push while the app is in front: nothing is shown, the chat itself moves.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
+        completionHandler([])
+    }
+
+    /// A notification was tapped: to its chat.
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        if let place = response.notification.request.content.userInfo["open"] as? [String: Any] { open(place) }
+        completionHandler()
     }
 }
 

@@ -1,10 +1,12 @@
 import { spawn } from 'node:child_process';
-import { chmodSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { createHash, createPrivateKey, createPublicKey, diffieHellman, generateKeyPairSync } from 'node:crypto';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer, type AddressInfo, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { xchacha20poly1305 } from '@noble/ciphers/chacha.js';
 import createTestnet from 'hyperdht/testnet.js';
 import { PlanStore, StorageNode, storageServer, swarmNetwork, WeaveNode, type StorageNetwork } from '@weave/node';
 import { people } from '../../../packages/node/test/helpers/people.ts';
@@ -50,6 +52,8 @@ async function worker(home = dir, more: Record<string, unknown> = {}) {
   write({ op: 'start', dir: home, bootstrap: [{ host: '127.0.0.1', port: 9 }], ...more });
   return {
     said,
+    /** Something that gets no answer (Apple's token, say). */
+    tell: write,
     ask: <T = unknown>(op: string, fields: Record<string, unknown> = {}) =>
       new Promise<T>((resolve, reject) => {
         const id = next++;
@@ -253,6 +257,97 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
       for (const folder of [home, store, pcDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }, 180_000);
+
+  it('takes an account at the storage node for its pushes, and what someone else writes in a group reaches it through Apple', async () => {
+    const testnet = await createTestnet(3);
+    const folders = ['home', 'shared', 'store', 'pc', 'kati'].map((name) => mkdtempSync(join(tmpdir(), `weave-own-push-${name}-`)));
+    const [home, shared, store, pcDir, katiDir] = folders;
+    const network = (): StorageNetwork => ({ join: async () => {}, leave: async () => {}, announce: () => {}, destroy: async () => {} });
+    // Apple, as far as the storage node knows: it keeps what it gets.
+    const apple: Array<{ path: string; body: { to: string; sealed: { epk: string; nonce: string; ct: string } } }> = [];
+    const team = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const apns = { key: team.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, keyId: 'KEY1234567', teamId: 'TEAM123456', topic: 'app.weave.chat' };
+    const apnsPost = async (_host: string, path: string, _headers: Record<string, string>, body: Buffer) => (apple.push({ path, body: JSON.parse(body.toString('utf8')) }), { status: 200, body: '' });
+    StorageNode.openIn(store, { perDay: 5, perAddress: 5 });
+    const storage = await StorageNode.open({ dir: store, network, push: { subject: 'https://web.example', apns, apnsPost } });
+    const probe = createServer();
+    await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
+    const url = 'http://127.0.0.1:' + (probe.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => probe.close(() => resolve()));
+    const served = storageServer(storage, { origins: [url] });
+    await new Promise<void>((resolve) => served.listen(Number(new URL(url).port), '127.0.0.1', resolve));
+    const pc = WeaveNode.init('martl', pcDir);
+    const kati = WeaveNode.init('Kati', katiDir);
+    for (const node of [pc, kati]) node.config = { ...node.config, bootstrap: testnet.bootstrap };
+    const start = { bootstrap: testnet.bootstrap, storage: url, shared };
+    let phone = await worker(home, start);
+    const file = join(shared, 'push.json');
+    type Kept = { places: Record<string, Record<string, string>>; keys: Record<string, { x: string; xp: string }> };
+    const kept = (): Kept => (existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Kept) : { places: {}, keys: {} });
+    const until = async (there: () => unknown, what: string) => {
+      for (let i = 0; i < 300; i++) {
+        if (await there()) return;
+        await new Promise((resolve) => setTimeout(resolve, 200));
+      }
+      throw new Error(what);
+    };
+    /** As the notification extension opens it (apps/ios-chat/Notify/Box.swift): the pair of the address, and the cipher. */
+    const open = (push: (typeof apple)[number]): unknown => {
+      const { x, xp } = kept().keys[push.body.to];
+      const [epk, nonce, ct] = [push.body.sealed.epk, push.body.sealed.nonce, push.body.sealed.ct].map((v) => Buffer.from(v, 'base64url'));
+      const privateKey = createPrivateKey({ key: { kty: 'OKP', crv: 'X25519', d: x, x: xp }, format: 'jwk' });
+      const publicKey = createPublicKey({ key: { kty: 'OKP', crv: 'X25519', x: epk.toString('base64url') }, format: 'jwk' });
+      const key = createHash('sha256').update('weave/box-key/v1').update(diffieHellman({ privateKey, publicKey })).update(epk).update(Buffer.from(xp, 'base64url')).digest();
+      return JSON.parse(Buffer.from(xchacha20poly1305(key, nonce, Buffer.from('weave/box/v1')).decrypt(ct)).toString('utf8'));
+    };
+    try {
+      const group = await pc.createGroup('Familie');
+      await pc.goOnline();
+      await kati.goOnline();
+      await kati.joinSpace(await pc.invite('Familie'));
+      await until(async () => (await pc.members('Familie')).length === 2, "Kati didn't come into the group");
+      await phone.ask('restore', { words: (await pc.linkBrowser({ url, name: 'iphone' })).link });
+      // No token from Apple yet: no account at the storage node, and no address.
+      expect(await phone.ask('call', { method: 'heldAt', args: [] })).toBeNull();
+      phone.tell({ op: 'push', token: 'ab'.repeat(32), sandbox: true });
+      await until(() => kept().places[group.id]?.everyone, 'the phone made no address for the group');
+      expect(await phone.ask('call', { method: 'heldAt', args: [] })).toMatchObject({ storage: url });
+      await until(() => kati.pushTargets.targetsIn(group.id).length, "the phone's address didn't reach Kati");
+      await kati.say({ space: 'Familie', text: 'Wer kommt zum Essen?' });
+      await until(() => apple.length, 'nothing went to Apple');
+      expect(apple[0].path).toBe(`/3/device/${'ab'.repeat(32)}`);
+      expect(open(apple[0])).toMatchObject({ title: 'Kati · Familie', text: 'Wer kommt zum Essen?', tag: group.id, open: { space: { id: group.id, kind: 'group' } } });
+
+      // The app starts again with a new token from Apple: new addresses, and the next message goes there.
+      const before = kept().places[group.id].everyone;
+      await phone.stop();
+      phone = await worker(home, start);
+      phone.tell({ op: 'push', token: 'cd'.repeat(32), sandbox: true });
+      await until(() => kept().places[group.id]?.everyone && kept().places[group.id].everyone !== before, 'the new token got no address');
+      const now = kept().places[group.id].everyone;
+      await until(() => kati.pushTargets.targetsIn(group.id).some((t) => t.target.address === now), "the new address didn't reach Kati");
+      await kati.say({ space: 'Familie', text: 'Es gibt Lasagne' });
+      await until(() => apple.length > 1, 'nothing went to Apple after the new token');
+      expect(apple[1].path).toBe(`/3/device/${'cd'.repeat(32)}`);
+      expect(open(apple[1])).toMatchObject({ text: 'Es gibt Lasagne' });
+
+      // Turned off in iOS's settings while the app was closed: taken back, though this start never had a token.
+      await phone.stop();
+      phone = await worker(home, start);
+      phone.tell({ op: 'push', sandbox: true });
+      await until(() => !Object.keys(kept().keys).length, 'the addresses were not taken back');
+      await until(() => !kati.pushTargets.targetsIn(group.id).length, "Kati wasn't told that the address is gone");
+    } finally {
+      await phone.stop();
+      await pc.close().catch(() => {});
+      await kati.close().catch(() => {});
+      served.closeAllConnections();
+      served.close();
+      await storage.close();
+      await testnet.destroy();
+      for (const folder of folders) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  }, 240_000);
 
   it('syncs with a computer it reaches directly, both ways', async () => {
     const testnet = await createTestnet(3);

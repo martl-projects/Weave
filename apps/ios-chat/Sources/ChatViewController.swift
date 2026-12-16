@@ -260,6 +260,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         var seen: [String: Any] = ["space": space.id]
         if let post { seen["view"] = "post"; seen["name"] = post.id } else if direct { seen["view"] = "all" } else { seen["view"] = "channel"; seen["name"] = "general" }
         Task { _ = try? await AppDelegate.node.call("seen", [seen]) }
+        AppDelegate.clearNotifications(of: space.id)
     }
 
     /// Each mini app of the chat has its view, told what its state is now; those of messages that are gone go too.

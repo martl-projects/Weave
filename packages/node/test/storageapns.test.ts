@@ -111,6 +111,39 @@ describe('the push relay for the phone app', { timeout: 30_000 }, () => {
     expect(await node.push(target.address, { from: 'did:key:sender', sealed: {} })).toBe('unknown');
   });
 
+  it('gives the places new addresses when Apple gave the app a new token, and when the relay lost one', async () => {
+    const { node, client, dir } = await start();
+    const file = join(dir, 'push.json');
+    const starts = (token: string) =>
+      filePushHost({ read: () => (existsSync(file) ? readFileSync(file, 'utf8') : undefined), write: (text) => writeFileSync(file, text), ask: (act) => act(client, 'https://storage.example'), relay: () => 'https://storage.example', token });
+    const lena = 'did:key:zLena' as const;
+    const nic = 'did:key:zNic' as const;
+    const first = starts(TOKEN);
+    await first.ready!();
+    const made = await first.makeAll!('group:room', [lena, nic]);
+    expect(made.get(lena)!.address).not.toBe(made.get(nic)!.address);
+    expect((await client.pushList()).sort()).toEqual([made.get(lena)!.address, made.get(nic)!.address].sort());
+
+    // The same token at the next start: all of it stays.
+    const same = starts(TOKEN);
+    await same.ready!();
+    expect(await same.targetFor('group:room', lena)).toEqual(made.get(lena));
+
+    // The relay has one no more (Apple called it gone): that one is missing, the other stays.
+    await client.pushDrop(made.get(nic)!.address);
+    const lost = starts(TOKEN);
+    await lost.ready!();
+    expect(await lost.givenIn('group:room')).toEqual([lena]);
+
+    // Another token: nothing given out before reaches the app, so nothing of it is kept, here or at the relay.
+    const renewed = starts('cd'.repeat(32));
+    await renewed.ready!();
+    expect(await renewed.targetFor('group:room', lena)).toBeUndefined();
+    expect(await client.pushList()).toEqual([]);
+    expect(await node.push(made.get(lena)!.address, { from: 'did:key:sender', sealed: {} })).toBe('unknown');
+    expect(renewed.device).toBe(first.device);
+  });
+
   it("takes no phone app's registration without a key for Apple", async () => {
     const { client } = await start({ key: false });
     await expect(client.pushSubscribeApns(TOKEN)).rejects.toThrow(/no pushes to the phone app/);

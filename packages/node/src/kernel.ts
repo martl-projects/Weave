@@ -2042,6 +2042,19 @@ export class Kernel {
     };
   }
 
+  /** The board something new (not yet written, or just now) belongs to. */
+  boardOfNew(space: StoredSpace, inner: Inner): string | undefined {
+    const state = this.state(space);
+    const entries = this.entries(space);
+    const defaults = this.#boardDefaults(state, entries);
+    return boardOfInner(inner, boardOfEvents(entries, defaults), defaults);
+  }
+
+  /** Whether a project has boards that not all its members may read. */
+  readLimited(space: StoredSpace): boolean {
+    return space.kind === 'project' && [...this.access(space, this.state(space), this.entries(space)).rules.values()].some((r) => r.read);
+  }
+
   /** Check a new event against its board's rules, and seal it with the board's key if the board is read-limited. */
   forBoard(space: StoredSpace, inner: Inner): Inner {
     const state = this.state(space);

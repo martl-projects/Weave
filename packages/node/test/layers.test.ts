@@ -64,7 +64,7 @@ const MAY_USE_NODE = [
   'marks.ts',
   'mcpb.ts',
   'node.ts',
-  'payments.ts',
+  'payments.ts', 'pushrelay.ts',
   'register.ts',
   'registry.ts',
   'remote.ts',

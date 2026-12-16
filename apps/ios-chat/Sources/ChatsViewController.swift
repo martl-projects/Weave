@@ -71,7 +71,7 @@ struct Message: Decodable {
 }
 
 /// A direct chat with a friend, as the node lists it (`chats`).
-private struct Direct: Decodable {
+struct Direct: Decodable {
     struct Peer: Decodable {
         let did: String
         let name: String?
@@ -150,6 +150,55 @@ final class ChatsViewController: UITableViewController {
         var time: Date?
         /// How much waits there unread, as the person's hint services count it (Unread).
         var unread = 0
+        /// No notifications from here (the person's rule for this place, which all their devices share).
+        var muted = false
+    }
+
+    /// The person's rules for what counts and notifies: the settings of Unread, the hint service Weave ships
+    /// (`{rules: [{who?, space?, board?, count, notify}]}`), sealed to them, so every device of theirs has them.
+    private static let unreadService = "weave-unread"
+    private var settings: [String: Any] = [:]
+    private var rules: [[String: Any]] { settings["rules"] as? [[String: Any]] ?? [] }
+
+    /// A place's own rule: one that names the place and nothing narrower.
+    private static func isFor(_ rule: [String: Any], _ space: String) -> Bool {
+        rule["space"] as? String == space && rule["who"] == nil && rule["board"] == nil
+    }
+
+    private func isMuted(_ space: String) -> Bool {
+        rules.last { Self.isFor($0, space) }.map { $0["notify"] as? Bool == false } ?? false
+    }
+
+    /// Mute a place, or let it notify again: its rule is put in place of any before (its count stays as it was).
+    private func mute(_ chat: Chat, _ on: Bool) {
+        let id = chat.space.id
+        let counts = rules.last { Self.isFor($0, id) }?["count"] as? Bool ?? true
+        var next = rules.filter { !Self.isFor($0, id) }
+        if on || !counts { next.append(["space": id, "count": counts, "notify": !on]) }
+        var changed = settings
+        changed["rules"] = next
+        Task { @MainActor in
+            do {
+                try await AppDelegate.node.call("setHints", [["service": Self.unreadService, "settings": changed]])
+                self.settings = changed
+                self.load()
+            } catch {
+                let say = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
+                say.addAction(UIAlertAction(title: "OK", style: .default))
+                self.present(say, animated: true)
+            }
+        }
+    }
+
+    /// A chat's line held down: mute it, or let it notify again.
+    override func tableView(_ tableView: UITableView, contextMenuConfigurationForRowAt indexPath: IndexPath, point: CGPoint) -> UIContextMenuConfiguration? {
+        let chat = rows[indexPath.row]
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+            let action = chat.muted
+                ? UIAction(title: "Notify again", image: UIImage(systemName: "bell")) { _ in self?.mute(chat, false) }
+                : UIAction(title: "Mute", image: UIImage(systemName: "bell.slash")) { _ in self?.mute(chat, true) }
+            return UIMenu(children: [action])
+        }
     }
 
     private var chats: [Chat] = []
@@ -243,10 +292,15 @@ final class ChatsViewController: UITableViewController {
                     }
                     for index in chats.indices { chats[index].unread = waiting[chats[index].space.id] ?? 0 }
                 }
+                // The person's rules: which of these are muted.
+                if let services = try? await node.call("hintServices") as? [[String: Any]], let unread = services.first(where: { $0["service"] as? String == Self.unreadService }) {
+                    self.settings = unread["settings"] as? [String: Any] ?? [:]
+                }
+                for index in chats.indices { chats[index].muted = self.isMuted(chats[index].space.id) }
                 self.chats = chats.sorted { ($0.time ?? .distantPast, $1.title) > ($1.time ?? .distantPast, $0.title) }
                 // The projects, by when something was last said in one: asked nothing more of each, there may be many.
                 self.projects = spaces.filter { $0.kind == "project" }
-                    .map { Chat(space: $0, title: $0.name, direct: false, preview: "Boards and chat", time: $0.channels?.compactMap { Times.date($0.last) }.max()) }
+                    .map { Chat(space: $0, title: $0.name, direct: false, preview: "Boards and chat", time: $0.channels?.compactMap { Times.date($0.last) }.max(), muted: self.isMuted($0.id)) }
                     .sorted { ($0.time ?? .distantPast, $1.title) > ($1.time ?? .distantPast, $0.title) }
                 self.shown()
             } catch {
@@ -587,7 +641,19 @@ final class ChatCell: UITableViewCell {
     func show(_ chat: ChatsViewController.Chat) {
         sign.square = !chat.direct
         if chat.direct, let friend = chat.people.first { sign.show(person: friend, name: chat.title) } else { sign.show(group: chat.people, name: chat.title, key: chat.space.id) }
-        name.text = chat.title
+        // A muted one says so by its name.
+        if chat.muted {
+            let said = NSMutableAttributedString(string: chat.title + " ")
+            let bell = NSTextAttachment()
+            bell.image = UIImage(systemName: "bell.slash.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold))?.withTintColor(Theme.faint, renderingMode: .alwaysOriginal)
+            said.append(NSAttributedString(attachment: bell))
+            name.attributedText = said
+            name.accessibilityLabel = chat.title + ", muted"
+        } else {
+            name.attributedText = nil
+            name.text = chat.title
+            name.accessibilityLabel = chat.title
+        }
         preview.text = chat.preview.isEmpty ? (chat.direct ? "Direct chat" : "No messages yet") : chat.preview
         time.text = chat.time.map { Times.brief($0) }
         time.textColor = chat.unread > 0 ? Theme.coral : Theme.faint

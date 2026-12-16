@@ -20,6 +20,7 @@ targets:
     sources: [Sources]
     dependencies:
       - package: WeaveNode
+      - target: WeaveChatNotify
     # A widget's or a lens's view is served by the node on this phone (http://127.0.0.1): local addresses are let in.
     info:
       path: Info.plist
@@ -29,6 +30,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.weave.chat
+        # As a setting: under `entitlements` xcodegen would write the file itself, empty.
+        CODE_SIGN_ENTITLEMENTS: WeaveChat.entitlements
         PRODUCT_NAME: WeaveChat
         MARKETING_VERSION: '0.1'
         CURRENT_PROJECT_VERSION: '1'
@@ -41,6 +44,30 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSCameraUsageDescription: Weave Chat uses the camera to scan the code your computer shows.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: When your phone and computer are on the same network, Weave connects to your computer directly. It doesn't look for other devices.
+  # What iOS runs for each push while the app is closed: it opens the sender's notice with the push key of the address
+  # it came to (Notify/NotificationService.swift), and has nothing else of the account.
+  WeaveChatNotify:
+    type: app-extension
+    platform: iOS
+    sources: [Notify]
+    # Its Info.plist is made from this, like the app's.
+    info:
+      path: Notify/Info.plist
+      properties:
+        CFBundleDisplayName: Weave Chat
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.weave.chat.notify
+        CODE_SIGN_ENTITLEMENTS: Notify/Notify.entitlements
+        PRODUCT_NAME: WeaveChatNotify
+        MARKETING_VERSION: '0.1'
+        CURRENT_PROJECT_VERSION: '1'
+        SWIFT_VERSION: '5.0'
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
   # Drives the app in a simulator, as a person would: test/simulator.test.ts starts it, with a computer's node beside.
   WeaveChatUITests:
     type: bundle.ui-testing

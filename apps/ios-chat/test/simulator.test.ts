@@ -8,6 +8,7 @@ import createTestnet from 'hyperdht/testnet.js';
 import { StorageNode, storageServer, WeaveNode, type StorageNetwork } from '@weave/node';
 import { buildComponent } from '../../../packages/node/test/helpers/components.ts';
 import { folderWith, releaseFolder } from '../../../packages/node/test/helpers/release.ts';
+import { simulator } from './simulators.ts';
 
 /*
  * Weave Chat in an iOS simulator, without a phone: a computer's node and a storage node here, on a DHT of their own;
@@ -58,18 +59,6 @@ const TALLY_SITE = `<!doctype html><meta name="viewport" content="width=device-w
 /** A picture to attach: one red pixel. */
 const PICTURE = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==';
 const TALLY = { app: 'tally', name: 'Tally', widget: { component: 'tally.wasm', site: 'site', writes: ['tally.vote'], size: { height: 200 } } };
-
-/** A simulator that runs, or the first iPhone there is, started. */
-function simulator(): string {
-  type Device = { udid: string; name: string; state: string; isAvailable: boolean };
-  const listed = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'available', '-j'], { encoding: 'utf8' })) as { devices: Record<string, Device[]> };
-  const phones = Object.values(listed.devices).flat().filter((d) => d.name.startsWith('iPhone'));
-  const running = phones.find((d) => d.state === 'Booted');
-  if (running) return running.udid;
-  if (!phones[0]) throw new Error('no iPhone simulator on this Mac');
-  execFileSync('xcrun', ['simctl', 'boot', phones[0].udid]);
-  return phones[0].udid;
-}
 
 describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
   it('takes an account from a computer and chats with it both ways', async () => {
@@ -147,7 +136,7 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       const bootstrap = (testnet?.bootstrap ?? []).map((b: { host: string; port: number }) => `${b.host}:${b.port}`).join(',');
       // xcodebuild hands what starts with TEST_RUNNER_ to the test, without that.
       const env = { ...process.env, TEST_RUNNER_WEAVE_LINK: linked.link, TEST_RUNNER_WEAVE_BOOTSTRAP: bootstrap, TEST_RUNNER_WEAVE_SHOTS: shots, TEST_RUNNER_WEAVE_VIEWS: views ? '1' : '0' };
-      const build = spawn('xcodebuild', ['test', '-project', 'WeaveChat.xcodeproj', '-scheme', 'WeaveChat', '-destination', `platform=iOS Simulator,id=${device}`, '-derivedDataPath', join(app, 'build-sim'), 'CODE_SIGNING_ALLOWED=NO'], { cwd: app, env });
+      const build = spawn('xcodebuild', ['test', '-project', 'WeaveChat.xcodeproj', '-scheme', 'WeaveChat', '-only-testing:WeaveChatUITests/ChatUITests', '-destination', `platform=iOS Simulator,id=${device}`, '-derivedDataPath', join(app, 'build-sim'), 'CODE_SIGNING_ALLOWED=NO'], { cwd: app, env });
       let out = '';
       build.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
       build.stderr.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));

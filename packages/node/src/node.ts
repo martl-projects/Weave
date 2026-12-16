@@ -254,6 +254,7 @@ import { Membership, type MembershipCore } from './membership.ts';
 import type { SpaceStorage } from './ports.ts';
 import { startDeviceSignIn } from './devicecode.ts';
 import { KIND_PROFILE, meetTopic, meetSecretOf } from './shared.ts';
+import { PushAccount } from './pushaccount.ts';
 import { PushTargets } from './pushtargets.ts';
 import { relayedDht } from './relayed.ts';
 
@@ -963,6 +964,14 @@ export class WeaveNode implements Backend {
     socket: storageSocket,
   });
 
+  /** An app's account at its own notification node, apart from where the places are held (pushaccount.ts). */
+  readonly pushAccount: PushAccount = new PushAccount({
+    home: () => this.home,
+    file: () => joinPath(this.home.dir, 'push-account.json'),
+    forget: () => rmSync(joinPath(this.home.dir, 'push-account.json'), { force: true }),
+    socket: storageSocket,
+  });
+
   /** Where this node's places are held for it, if anywhere. */
   holder(): ReturnType<Holder['info']> {
     return this.#holder.info();
@@ -1062,6 +1071,10 @@ export class WeaveNode implements Backend {
       const rules = (unread?.settings as { rules?: unknown } | undefined)?.rules;
       return Array.isArray(rules) ? rules : [];
     },
+    unwanted: () => this.#kernel.hiddenAuthors(),
+    boardOf: (space, inner) => this.#kernel.boardOfNew(space, inner),
+    limited: (space) => this.#kernel.readLimited(space),
+    mayRead: (space, board, person) => this.#kernel.readersOf(space, this.#kernel.state(space), this.#kernel.entries(space), board).includes(person),
   });
   // Kernel (kernel.ts): the node delegates.
 
@@ -2089,8 +2102,8 @@ export class WeaveNode implements Backend {
     if (space?.kind === 'direct') this.#kernel.handDirect(space);
     const fields: EventFields = space ? sealFor(await this.#managed.cipherReady(space), inner) : inner;
     const event = this.replica.write(signer, fields);
-    // A message: those here who asked for pushes, and gave me their address, hear of it (docs/web-push.md).
-    if (space && canonicalKind(input.kind) === KIND_MSG && input.body && typeof input.body === 'object') void this.#push.said(space, input.body as Parameters<PushTargets['said']>[1]).catch(() => undefined);
+    // Those here who asked for pushes, and gave me their address, hear of it (docs/web-push.md); of what my agents write, only messages.
+    if (space && (!input.as || canonicalKind(input.kind) === KIND_MSG)) void this.#push.said(space, { id: event.id, kind: input.kind, body: input.body ?? null }).catch(() => undefined);
     return this.itemFor(event)!;
   }
 

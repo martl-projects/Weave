@@ -11,6 +11,7 @@ import { PlanStore } from './storageplans.ts';
 import type HyperDHT from 'hyperdht';
 import type { PushSubscriptionData, VapidKeys } from './webpush.ts';
 import type { Apns, ApnsConfig, ApnsPost, ApnsSubscription } from './apns.ts';
+import type { PushForward } from './pushrelay.ts';
 
 /*
  * A storage node (docs/web-stage2.md): always on, it holds people's spaces without being able to open them. Each
@@ -117,14 +118,16 @@ export interface StorageOptions {
   quota?: number;
   /**
    * Web Push (docs/web-push.md): the contact push services see on this node's requests (its page's address), and for
-   * tests the fetch and the endpoints taken besides the real push services.
+   * tests the fetch, the endpoints taken besides the real push services, and the way to other storage nodes.
    */
-  push?: { subject: string; fetch?: typeof fetch; endpoints?: string[]; apns?: ApnsConfig; apnsPost?: ApnsPost };
+  push?: { subject: string; fetch?: typeof fetch; endpoints?: string[]; apns?: ApnsConfig; apnsPost?: ApnsPost; forward?: PushForward };
 }
 
 /** Pushes to one address in an hour: from one sender, and in all. */
 export const PUSH_PER_SENDER = 30;
 export const PUSH_PER_ADDRESS = 120;
+/** Pushes one account may have handed to other storage nodes in an hour. */
+export const PUSH_FORWARDS = 3000;
 // One per place, sender and browser (docs/web-push.md, stage 3): a person in many places with a few browsers.
 const MAX_PUSH_ADDRESSES = 1024;
 const MAX_PUSH = 3 * 1024;
@@ -610,6 +613,23 @@ export class StorageNode {
       this.#save(account);
     }
     return sent.ok ? 'sent' : 'failed';
+  }
+
+  /** Hand a push to another storage node, for one of this node's accounts. Says why not, if it didn't go. */
+  async #forward(account: Did, relay: string, address: string, sealed: unknown): Promise<string | undefined> {
+    if (!this.#options.push) return 'this storage node sends no pushes';
+    const { forwardPush, relayOrigin } = await import('./pushrelay.ts');
+    const to = relayOrigin(relay);
+    if (!to) return "that isn't a storage node a push can be handed to";
+    const message = { from: account, sealed };
+    if (Buffer.byteLength(JSON.stringify(message)) > MAX_PUSH) return 'that is too long for a push';
+    const key = `forward ${account}`;
+    const recent = (this.#pushed.get(key) ?? []).filter((t) => t > Date.now() - 3600_000);
+    if (recent.length >= PUSH_FORWARDS) return 'too many pushes in the last hour';
+    this.#pushed.set(key, [...recent, Date.now()]);
+    const status = await (this.#options.push.forward ?? forwardPush)(to, address, message).catch(() => 0);
+    if (status === 202) return undefined;
+    return status === 404 ? 'no such push address there' : status === 429 ? 'too many pushes in the last hour' : "the other storage node didn't take it";
   }
 
   async #pushWeb(subscription: PushSubscriptionData, payload: Buffer): Promise<{ ok: boolean; gone: boolean; status: number; why?: string }> {
@@ -1110,6 +1130,9 @@ export class StorageNode {
           }
           return channel.send({ t: 'ok' });
         }
+        // The addresses this account has here: one the push service called gone isn't among them any more.
+        case 'push.list':
+          return channel.send({ t: 'ok', addresses: Object.keys(mine.file.push ?? {}) });
         case 'push.self': {
           if (!isText(m.address, 64) || !mine.file.push?.[m.address]) return no('that is no push address of this account');
           // A test a few seconds later (`after`, up to 30): time to put Weave away, so the phone shows it.
@@ -1123,9 +1146,13 @@ export class StorageNode {
           return sent === 'sent' ? channel.send({ t: 'ok' }) : no(sent === 'limit' ? 'too many pushes in the last hour' : "the push service didn't take it");
         }
         case 'push.forward': {
-          // A browser's node telling someone (stage 3): only this node's own addresses for now (the CSP keeps the page
-          // here, and a storage node posting anywhere it's told would be a door into other networks).
+          // A browser's node telling someone (stage 3): the page reaches only this node, so it hands on what is for an
+          // address at another one (pushrelay.ts).
           if (!isText(m.address, 64)) return no('which address?');
+          if (m.relay !== undefined) {
+            const refused = await this.#forward(mine.file.id, String(m.relay), m.address, m.sealed);
+            return refused ? no(refused) : channel.send({ t: 'ok' });
+          }
           const sent = await this.push(m.address, { from: mine.file.id, sealed: m.sealed });
           return sent === 'sent' ? channel.send({ t: 'ok' }) : no(sent === 'unknown' ? 'no such push address here' : sent === 'limit' ? 'too many pushes in the last hour' : "the push service didn't take it");
         }

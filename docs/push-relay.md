@@ -58,4 +58,4 @@ A relay of your own is a storage node of your own, with a Weave Web page that us
 ## Senders and relays
 
 - **A computer** posts a push straight to the relay the address names, any relay on HTTPS.
-- **A browser** can reach only its own storage node (its CSP), so it asks that one to pass the push on, and for now that works only for addresses at the same storage node. Someone on web.martl.io writing to someone whose browser is at your relay: their computer's pushes reach it, their browser's don't yet.
+- **A browser** can reach only its own storage node (its CSP), so it asks that one to pass the push on, to any relay (docs/push-protocol.md). A storage node from before 15.12.2026 passes on only what is for its own addresses.
