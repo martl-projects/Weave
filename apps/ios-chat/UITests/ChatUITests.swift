@@ -43,6 +43,7 @@ final class ChatUITests: XCTestCase {
         shot("2b-project-boards")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["Chats"].tap()
+        links(app)
         group.tap()
 
         // What the computer said before the link.
@@ -209,6 +210,47 @@ final class ChatUITests: XCTestCase {
         app.navigationBars.buttons.firstMatch.tap()
         XCTAssertTrue(app.webViews.firstMatch.staticTexts["Votes: pasta, pizza"].waitForExistence(timeout: 120), "the mini app isn't open in the chat")
         shot("9-open-in-chat")
+    }
+
+    /// The links in a chat: a post's card opens the post, a web page opens over the chat, and an invitation asks
+    /// first, then its group is there with what was said in it.
+    private func links(_ app: XCUIApplication) {
+        app.staticTexts["Lesezeichen"].tap()
+        let web = line("Lies das example.org/weave mal")
+        let there = web.waitForExistence(timeout: 30)
+        shot("2c-links")
+        XCTAssertTrue(there, "the link isn't in its line: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        let card = app.buttons["Sommerfest im Garten, Familie · Pläne"]
+        XCTAssertTrue(card.waitForExistence(timeout: 30), "the post's card didn't come: " + app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        let invitation = app.buttons["Garten, You're invited · Join"]
+        XCTAssertTrue(invitation.waitForExistence(timeout: 30), "the invitation's card didn't come: " + app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        shot("2c-links")
+        card.tap()
+        XCTAssertTrue(line("Ich bringe Kuchen").waitForExistence(timeout: 30), "the post's card didn't open the post")
+        shot("2d-link-post")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        // Beside the link nothing opens; on it the page does.
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5)).tap()
+        let done = app.buttons.matching(NSPredicate(format: "label IN {'Done', 'Fertig', 'Close', 'Schließen'}")).firstMatch
+        XCTAssertFalse(done.waitForExistence(timeout: 3), "a tap beside the link opened it")
+        web.coordinate(withNormalizedOffset: CGVector(dx: 0.65, dy: 0.5)).tap()
+        XCTAssertTrue(done.waitForExistence(timeout: 30), "the web page didn't open: " + app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        sleep(3)
+        shot("2e-link-web")
+        // The page is another program's: its button to close is tapped where it stands, at the top left.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.095, dy: 0.096)).tap()
+        XCTAssertTrue(invitation.waitForExistence(timeout: 20), "the chat didn't come back")
+        invitation.tap()
+        XCTAssertTrue(app.alerts.buttons["Join"].waitForExistence(timeout: 20), "the invitation didn't ask")
+        shot("2f-link-invitation")
+        app.alerts.buttons["Join"].tap()
+        XCTAssertTrue(app.navigationBars["Garten"].waitForExistence(timeout: 60), "the group didn't open after joining")
+        XCTAssertTrue(line("Die Tomaten sind reif").waitForExistence(timeout: 120), "what was said in the group didn't come")
+        shot("2g-link-joined")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["Garten, You're in · Open"].waitForExistence(timeout: 20), "the invitation's card doesn't say that the person is in")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.staticTexts["Familie"].waitForExistence(timeout: 20), "the list didn't come back")
     }
 
     /// A line of the chat that says this (after its time and its sender).

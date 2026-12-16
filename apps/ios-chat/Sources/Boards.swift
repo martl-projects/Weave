@@ -499,7 +499,7 @@ final class PostCell: UITableViewCell {
         image.isHidden = !image.show(post)
         picture.isHidden = !picture.show(post)
         title.text = post.title
-        text.text = post.text.replacingOccurrences(of: "\n", with: " ")
+        text.text = LinkText.plain(post.text).replacingOccurrences(of: "\n", with: " ")
         text.isHidden = post.text.isEmpty
         facts.attributedText = postFacts(post, body: Theme.font(13, .regular, like: .footnote))
     }
@@ -509,11 +509,13 @@ final class PostCell: UITableViewCell {
 final class PostHeaderView: UIView {
     /// The person voted: 1 for it, 0 to take that back.
     var onVote: ((Int) -> Void)?
+    /// A link was tapped: the post's own, or one in its text.
+    var onLink: ((String) -> Void)? { didSet { text.onLink = onLink } }
     private let image = PostPictureView(.image)
     private let picture = PostPictureView(.scene)
     private let title = UILabel()
     private let facts = UILabel()
-    private let text = UILabel()
+    private let text = LinkLabel()
     private let link = UIButton(type: .system)
     private let vote = UIButton(type: .system)
     private var post: Post?
@@ -524,8 +526,6 @@ final class PostHeaderView: UIView {
         title.textColor = Theme.ink
         title.numberOfLines = 0
         facts.numberOfLines = 0
-        text.font = Theme.font(16, .regular)
-        text.textColor = Theme.ink
         text.numberOfLines = 0
         link.contentHorizontalAlignment = .leading
         link.titleLabel?.font = Theme.font(15, .medium, like: .subheadline)
@@ -577,7 +577,7 @@ final class PostHeaderView: UIView {
         picture.isHidden = !picture.show(post)
         title.text = post.title
         facts.attributedText = postFacts(post, body: Theme.font(14, .regular, like: .footnote))
-        text.text = post.text
+        text.attributedText = Links.marked(post.text, font: Theme.font(16, .regular), ink: Theme.ink)
         text.isHidden = post.text.isEmpty
         link.setTitle(post.link, for: .normal)
         link.isHidden = (post.link ?? "").isEmpty
@@ -598,8 +598,7 @@ final class PostHeaderView: UIView {
     }
 
     @objc private func open() {
-        guard let text = post?.link, let url = URL(string: text), ["http", "https"].contains(url.scheme ?? "") else { return }
-        UIApplication.shared.open(url)
+        if let link = post?.link { onLink?(link) }
     }
 }
 

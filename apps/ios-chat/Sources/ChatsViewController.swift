@@ -273,7 +273,7 @@ final class ChatsViewController: UITableViewController {
                 if self.whose.text == nil, let name = (try? await node.state())?.name { self.whose.text = "\(name) · on this phone's own node" }
                 let spaces: [Space] = try await node.call("spaces")
                 let directs: [Direct] = (try? await node.call("chats")) ?? []
-                var chats = directs.map { Chat(space: $0.space, title: $0.peer.name ?? String($0.peer.did.suffix(8)), direct: true, people: [$0.peer.did], preview: $0.last.map { ($0.mine ? "You: " : "") + $0.text } ?? "", time: Times.date($0.last?.time)) }
+                var chats = directs.map { Chat(space: $0.space, title: $0.peer.name ?? String($0.peer.did.suffix(8)), direct: true, people: [$0.peer.did], preview: $0.last.map { ($0.mine ? "You: " : "") + LinkText.plain($0.text) } ?? "", time: Times.date($0.last?.time)) }
                 for group in spaces where group.kind == "group" {
                     // What was last said there, for its line.
                     let last: [Message] = (try? await node.call("messages", [group.id, ["limit": 1]])) ?? []
@@ -323,8 +323,8 @@ final class ChatsViewController: UITableViewController {
     private static func preview(_ message: Message) -> String {
         let who = (message.by.name ?? "").split(separator: " ").first.map { "\($0): " } ?? ""
         if let widget = message.widget { return who + "▣ " + widget.title }
-        if let file = message.file { return who + (message.text.isEmpty ? (file.type.hasPrefix("image/") ? "Photo" : file.name) : message.text) }
-        return who + message.text.replacingOccurrences(of: "\n", with: " ")
+        if let file = message.file { return who + (message.text.isEmpty ? (file.type.hasPrefix("image/") ? "Photo" : file.name) : LinkText.plain(message.text)) }
+        return who + LinkText.plain(message.text).replacingOccurrences(of: "\n", with: " ")
     }
 
     private static func empty(projects: Bool) -> UIView {

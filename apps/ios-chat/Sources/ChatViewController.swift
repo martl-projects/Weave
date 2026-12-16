@@ -133,6 +133,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             let head = PostHeaderView()
             head.show(post)
             head.onVote = { [weak self] value in self?.vote(value) }
+            head.onLink = { [weak self] link in self.map { Links.open(link, from: $0) } }
             self.head = head
             table.tableHeaderView = head
         }
@@ -388,7 +389,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         if let message {
             let said = NSMutableAttributedString(string: "Answering ", attributes: [.font: Theme.font(13, .regular, like: .footnote), .foregroundColor: Theme.soft])
             said.append(NSAttributedString(string: message.by.name ?? String(message.by.did.suffix(8)), attributes: [.font: Theme.font(13, .bold, rounded: true, like: .footnote), .foregroundColor: Theme.name(message.by.did)]))
-            let what = message.text.isEmpty ? (message.file != nil ? "a picture" : message.widget?.title ?? "") : message.text
+            let what = message.text.isEmpty ? (message.file != nil ? "a picture" : message.widget?.title ?? "") : LinkText.plain(message.text)
             said.append(NSAttributedString(string: "  " + what.replacingOccurrences(of: "\n", with: " "), attributes: [.font: Theme.font(13, .regular, like: .footnote), .foregroundColor: Theme.soft]))
             answeringText.attributedText = said
         }
@@ -460,6 +461,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             }]
             if !message.text.isEmpty {
                 more.append(UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = message.text })
+            }
+            if let link = Links.first(message.text) {
+                more.append(UIAction(title: "Copy link", image: UIImage(systemName: "link")) { _ in UIPasteboard.general.string = link })
             }
             if message.by.did == self.me, message.by.agent == nil {
                 more.append(UIAction(title: "Delete", image: UIImage(systemName: "trash"), attributes: .destructive) { [weak self] _ in self?.takeBack(message) })
@@ -614,6 +618,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             cell.show(message, group: group, mini: minis[message.id])
             cell.onPicture = { [weak self] image in self?.present(PictureViewController(image), animated: true) }
             cell.onFile = { [weak self] file in self?.tapped(file) }
+            cell.onLink = { [weak self] link in self.map { Links.open(link, from: $0) } }
             return cell
         }
     }
@@ -884,11 +889,15 @@ final class StreamCell: UITableViewCell {
     var onPicture: ((UIImage) -> Void)?
     /// Its file was tapped: brought, stopped or opened.
     var onFile: ((Message.Attachment) -> Void)?
+    /// A link in it was tapped, or the card of one.
+    var onLink: ((String) -> Void)? { didSet { line.onLink = onLink } }
+    /// Where the first of its Weave links leads.
+    private let link = LinkCard()
 
     /// A file that isn't a picture: its name and size, and how far it has come.
     private let fileRow = UIButton(type: .system)
     private let face = AvatarView()
-    private let line = UILabel()
+    private let line = LinkLabel()
     private let sticker = UIImageView()
     private let picture = UIImageView()
     /// Where a mini app's view stands, which the chat keeps and lends to the line that shows it.
@@ -921,8 +930,9 @@ final class StreamCell: UITableViewCell {
         fileRow.addTarget(self, action: #selector(fileTapped), for: .touchUpInside)
         NotificationCenter.default.addObserver(self, selector: #selector(fileChanged(_:)), name: ChatFiles.changed, object: nil)
 
+        link.addTarget(self, action: #selector(linkTapped), for: .touchUpInside)
         sticker.contentMode = .scaleAspectFit
-        let column = UIStackView(arrangedSubviews: [line, fileRow, sticker, picture, card])
+        let column = UIStackView(arrangedSubviews: [line, link, fileRow, sticker, picture, card])
         column.axis = .vertical
         column.alignment = .leading
         column.spacing = 8
@@ -935,7 +945,11 @@ final class StreamCell: UITableViewCell {
         pictureSize = [picture.heightAnchor.constraint(equalToConstant: 180), picture.widthAnchor.constraint(equalToConstant: 240)]
         stickerSize = [sticker.heightAnchor.constraint(equalToConstant: Stickers.alone), sticker.widthAnchor.constraint(equalToConstant: Stickers.alone)]
         cardWidth = card.widthAnchor.constraint(equalTo: column.widthAnchor)
+        // Just under required: a hidden one takes no room in its stack.
+        let wide = link.widthAnchor.constraint(equalTo: column.widthAnchor)
+        wide.priority = UILayoutPriority(999)
         NSLayoutConstraint.activate([
+            wide,
             column.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
             column.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -4),
             face.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 14),
@@ -952,6 +966,10 @@ final class StreamCell: UITableViewCell {
 
     @objc private func pictureTapped() {
         if let image = picture.image { onPicture?(image) }
+    }
+
+    @objc private func linkTapped() {
+        if let text = current?.text, let link = LinkCard.link(in: text) { onLink?(link) }
     }
 
     /// The file this line offers: any that isn't shown as a picture.
@@ -1049,7 +1067,7 @@ final class StreamCell: UITableViewCell {
             for part in alone == nil ? Stickers.parts(message.text, group: group) : [] {
                 switch part {
                 case .text(let text):
-                    add(text, body, Theme.ink)
+                    said.append(Links.marked(text, font: body, ink: Theme.ink))
                 case .sticker(let scene):
                     let attachment = NSTextAttachment()
                     attachment.image = drawn(scene) ?? UIImage()
@@ -1071,6 +1089,7 @@ final class StreamCell: UITableViewCell {
             line.attributedText = said
         }
         line.isHidden = message.widget != nil
+        link.show(message.widget == nil ? LinkCard.link(in: message.text) : nil)
         showFile()
         card.isHidden = message.widget == nil
         cardWidth.isActive = message.widget != nil

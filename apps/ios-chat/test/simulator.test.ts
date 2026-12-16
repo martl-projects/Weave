@@ -65,6 +65,7 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
     const testnet = real ? undefined : await createTestnet(3);
     const store = mkdtempSync(join(tmpdir(), 'weave-chat-storage-'));
     const pcDir = mkdtempSync(join(tmpdir(), 'weave-chat-pc-'));
+    const katiDir = mkdtempSync(join(tmpdir(), 'weave-chat-kati-'));
     const shots = process.env.WEAVE_IOS_SHOTS ?? mkdtempSync(join(tmpdir(), 'weave-chat-shots-'));
     mkdirSync(shots, { recursive: true });
     // The storage node only takes the link's handover here.
@@ -77,7 +78,9 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
     const served = storageServer(storage, { origins: [url] });
     await new Promise<void>((resolve) => served.listen(Number(new URL(url).port), '127.0.0.1', resolve));
     const pc = WeaveNode.init('Lena', pcDir);
-    if (testnet) pc.config = { ...pc.config, bootstrap: testnet.bootstrap };
+    // Someone else, who invites.
+    const kati = WeaveNode.init('Kati', katiDir);
+    if (testnet) for (const node of [pc, kati]) node.config = { ...node.config, bootstrap: testnet.bootstrap };
     let answering: ReturnType<typeof setInterval> | undefined;
     try {
       await pc.createGroup('Familie');
@@ -94,6 +97,14 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       await releaseFolder(pc, { project: 'Spiele', tag: '1.0', folder: folderWith({ 'weave.app.json': JSON.stringify(TALLY), 'tally.wasm': component, 'site/index.html': TALLY_SITE }) });
       const tally = await pc.sendWidget({ space: 'Familie', project: 'Spiele', title: 'Pizza oder Pasta' });
       await pc.widgetAction({ message: tally.id, action: 'vote', input: { choice: 'pasta' } });
+      // Links: a web page, a post of another group, and Kati's invitation to a group the account isn't in.
+      await kati.createGroup('Garten');
+      await kati.say({ space: 'Garten', text: 'Die Tomaten sind reif' });
+      await kati.goOnline();
+      await pc.createGroup('Lesezeichen');
+      await pc.say({ space: 'Lesezeichen', text: 'Lies das https://example.org/weave mal' });
+      await pc.say({ space: 'Lesezeichen', text: `Unser Plan: ${plan.url}` });
+      await pc.say({ space: 'Lesezeichen', text: `Von Kati: ${await kati.invite('Garten')}` });
       await pc.goOnline();
       const linked = await pc.linkBrowser({ url, name: 'iphone' });
       // The computer answers what the phone writes.
@@ -173,11 +184,12 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
     } finally {
       clearInterval(answering);
       await pc.close().catch(() => {});
+      await kati.close().catch(() => {});
       served.closeAllConnections();
       served.close();
       await storage.close();
       await testnet?.destroy();
-      for (const folder of [store, pcDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      for (const folder of [store, pcDir, katiDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }, 1_500_000);
 });

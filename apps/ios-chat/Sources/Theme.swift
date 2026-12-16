@@ -15,6 +15,8 @@ enum Theme {
     static let raised = UIColor(light: 0xECE8E1, dark: 0x23232B)
     static let ink = UIColor(light: 0x15141A, dark: 0xF3F1EC)
     static let soft = UIColor(light: 0x6A6872, dark: 0x9C9AA8)
+    /// A link in a text: the logo's coral, deep enough to read on paper.
+    static let link = UIColor(light: 0xC7362F, dark: 0xFF8A80)
     static let faint = UIColor(light: 0xA5A2AC, dark: 0x5D5B69)
     static let hairline = UIColor { $0.userInterfaceStyle == .dark ? UIColor.white.withAlphaComponent(0.09) : UIColor.black.withAlphaComponent(0.08) }
 
