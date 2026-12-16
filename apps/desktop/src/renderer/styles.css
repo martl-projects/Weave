@@ -742,6 +742,9 @@ menu[role='tablist'] { margin-bottom: 0; }
 .first-stage .notice { text-align: left; }
 .first-stage .muted { color: inherit; opacity: 0.6; }
 .first-stage .first-other a { color: #f5e471; }
+.legal-line { margin: 16px 0 0; text-align: center; }
+.first-stage .legal-line, :root[data-skin] .first-stage .legal-line { margin-top: 22px; opacity: 0.65; }
+.first-stage .legal-line a, :root[data-skin] .first-stage .legal-line a { color: inherit; text-decoration: underline; }
 
 /* Weave Web's progress (WebSyncBar): a thin bar under the toolbar while it connects or content comes in. */
 .web-sync { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding: 5px 12px; font-size: 12px; background: color-mix(in srgb, #2563eb 12%, transparent); border-bottom: 1px solid color-mix(in srgb, #2563eb 30%, transparent); }
