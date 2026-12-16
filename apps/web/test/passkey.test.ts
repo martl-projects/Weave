@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { b64u } from '@weave/core';
 import { openingFrom, openingFromWords, openBox, openHomeKey, PRF_SALT, sealBox, sealHomeKey } from '../src/lock.ts';
-import { askPasskey, makePasskey } from '../src/passkey.ts';
+import { askPasskey, makePasskey, newPasskey } from '../src/passkey.ts';
 
 /** What a passkey gives, and what comes of it. The ceremony itself takes a person and a device: here a stand-in answers. */
 
@@ -52,6 +52,51 @@ describe('a passkey in the page', () => {
     const { get } = stub({ get: answer({ results: { first: secret.buffer } }) });
     await askPasskey();
     expect((get.mock.calls as unknown as Array<[CredentialRequestOptions]>)[0][0].publicKey!.allowCredentials).toBeUndefined();
+  });
+});
+
+describe("a newcomer's passkey", () => {
+  const secret = new Uint8Array(32).fill(7);
+  const no = new DOMException('not allowed', 'NotAllowedError');
+  const ID = b64u.encode(new Uint8Array(RAW));
+  const page = (create: () => Promise<unknown>, get: () => Promise<unknown> = async () => undefined) => {
+    const signal = vi.fn(async () => {});
+    vi.stubGlobal('PublicKeyCredential', { signalUnknownCredential: signal });
+    vi.stubGlobal('location', { hostname: 'weave' });
+    const credentials = { create: vi.fn(create), get: vi.fn(get) };
+    vi.stubGlobal('navigator', { credentials });
+    return { ...credentials, signal };
+  };
+
+  it('is asked for at once, on the tap: nothing is waited for before', () => {
+    const { create } = page(async () => answer({ results: { first: secret.buffer } }));
+    void newPasskey('New');
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('put away, it can be tried again', async () => {
+    page(async () => Promise.reject(no));
+    await expect(newPasskey('New')).rejects.toMatchObject({ trouble: 'stopped' });
+  });
+
+  it('made but not confirmed, it stays and waits for one more tap', async () => {
+    let first = true;
+    const { create, signal } = page(
+      async () => answer({ enabled: true }),
+      async () => (first ? ((first = false), Promise.reject(no)) : answer({ results: { first: secret.buffer } })),
+    );
+    await expect(newPasskey('New')).rejects.toMatchObject({ trouble: 'again', id: ID });
+    expect(signal).not.toHaveBeenCalled();
+    expect(await newPasskey('New', ID)).toEqual({ id: ID, secret });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it('where none can open an account, it says so, and leaves none behind', async () => {
+    const { signal } = page(async () => answer({ enabled: false }), async () => answer(undefined));
+    await expect(newPasskey('New')).rejects.toMatchObject({ trouble: 'none' });
+    expect(signal).toHaveBeenCalledOnce();
+    vi.stubGlobal('PublicKeyCredential', undefined);
+    await expect(newPasskey('New')).rejects.toMatchObject({ trouble: 'none' });
   });
 });
 

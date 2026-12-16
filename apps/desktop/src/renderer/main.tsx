@@ -1113,7 +1113,8 @@ function Shell() {
       </div>
     );
     // Weave Web: an account made with a passkey came straight in; its words wait on Keys & devices until written down.
-    const wordsDue = laterWords && routeKey !== 'keys' && (
+    // Not in the first visit: whoever just came in by a link is to see where they are, not a task.
+    const wordsDue = laterWords && !bridge.web?.newcomer() && routeKey !== 'keys' && (
       <a className="notice" href="#/keys">
         <Icon name="lock" /> {t('words.later.notice')}
       </a>

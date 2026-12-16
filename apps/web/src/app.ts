@@ -4,7 +4,7 @@ import type { AppState, Bridge, WebProgress } from '../../desktop/src/renderer/b
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { deviceAsked, Diagnose, frameMeter } from './diagnose.ts';
-import { askPasskey, makePasskey, passkeyLabel } from './passkey.ts';
+import { askPasskey, makePasskey, passkeyLabel, newPasskey, type PasskeyError, type PasskeySecret } from './passkey.ts';
 import { b64u, openPlan, parseOnboardLink, planCheck, type OnboardPlan } from '@weave/core';
 import { clearPushKey, loadPushKey, makePushKey, saveBadge, savePushKey, sealNotice } from './pushkey.ts';
 import { StorageClient } from '@weave/net/browser';
@@ -355,14 +355,17 @@ if (onboardLink) {
 /** The use's pass: shown once the account has its key, it lets it into the link's spaces at the storage node. */
 let onboardPass: string | undefined;
 /** Take a use of the link with a new account: the storage node's invitation comes back with it. */
+let onboardInvite: string | undefined;
 async function takeOnboardInvite(): Promise<string> {
+  // Taken once: a start that failed after it and is tried again doesn't take another use of the link.
+  if (onboardInvite) return onboardInvite;
   const parts = parseOnboardLink(onboardLink!)!;
   const client = await storageClient();
   try {
     const { invite, pass } = await client.takePlan(parts.code, planCheck(parts.secret), true);
     if (!invite) throw new Error('the storage node gave no invitation with this link');
     onboardPass = pass;
-    return invite;
+    return (onboardInvite = invite);
   } finally {
     client.close();
   }
@@ -448,6 +451,11 @@ const lock = await Promise.race([opening, elsewhere]);
 startStage = 'the account is found, the page loads';
 let passkey = !!lock?.ways.some((way) => way !== 'words');
 let given: string | undefined;
+/** The account was made on this page: a newcomer isn't asked for anything more yet (their words wait, main.tsx). */
+let newcomer = false;
+/** A newcomer's passkey before there is an account: made, or made and waiting for one more tap. */
+let firstPasskey: PasskeySecret | undefined;
+let waitingPasskey: string | undefined;
 
 // The page keeps working without a network. It needs a secure page; everything else stands without it.
 void navigator.serviceWorker?.register('/sw.js').catch((error: Error) => console.warn('no offline start:', error.message));
@@ -505,6 +513,7 @@ const takeOver = async (): Promise<void> => {
 const web: Bridge['web'] = {
   passkey: () => passkey,
   forNow: () => forNow,
+  newcomer: () => newcomer,
   takeOver,
   openWebsite: (room) => {
     const origin = websiteOrigin(room.id);
@@ -731,16 +740,26 @@ const web: Bridge['web'] = {
 window.weave = {
   web,
   state: async (): Promise<AppState> => (lock ? { home: 'Weave', hasIdentity: lock.exists || open, connected: open, locked: lock.exists && !open } : { home: 'Weave', hasIdentity: true, connected: false, elsewhere: true }),
-  /** A new person, with a passkey where the browser has one; where it hasn't, the words alone open the account. */
-  init: async (name) => {
+  /** A new person, with a passkey and nothing else; only where they ask for it (`withWords`), the words alone open the account. */
+  init: async (name, withWords) => {
     // With an onboarding link, its use brings the invitation; the plan runs once the account is online.
     const viaLink = !given && !!onboardPlan.plan;
-    const invite = viaLink ? await takeOnboardInvite() : given || invitation();
-    if (!invite) throw new Error('Weave on the web is by invitation for now: open the link you were given');
-    const made = await makePasskey(passkeyLabel(name)).catch((error: Error) => (console.warn('no passkey:', error.message), undefined));
+    if (!viaLink && !given && !invitation()) throw new Error('Weave on the web is by invitation for now: open the link you were given');
+    // The passkey first, on the tap itself: Safari asks for one only then, not after a wait for the network. What keeps
+    // it from being made is said, with a way on (keys.tsx): the 24 words never come unasked.
+    if (!withWords && !firstPasskey) {
+      firstPasskey = await newPasskey(passkeyLabel(name), waitingPasskey).catch((error: PasskeyError) => {
+        console.warn('no passkey:', error.trouble, error.message);
+        waitingPasskey = error.id;
+        throw error;
+      });
+    }
+    const made = withWords ? undefined : firstPasskey;
+    const invite = viaLink ? await takeOnboardInvite() : (given || invitation())!;
     passkey = !!made;
     // With a passkey, the words wait (laterWords): the newcomer comes straight in.
     const { words } = await own<{ words?: string }>('create', name, made);
+    newcomer = true;
     await goOnline(invite);
     if (viaLink) await followOnboard(true).catch((error: Error) => console.warn('the link\'s steps:', error.message));
     return words;

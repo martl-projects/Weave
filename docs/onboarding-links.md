@@ -43,7 +43,7 @@ The creator's node keeps, sealed to itself, which invites belong to which link:
 
 ## The newcomer
 
-- **Weave Web** (`apps/web/src/app.ts`): `/j/<code>#<secret>` leaves the address bar at once. The page opens the plan, and the welcome says who invites to what, or why the link no longer works. Making the account takes a use, which brings the invitation; once online, the steps run (`followOnboardLink` with `counted`) and the project opens. With an account in the browser already, the renderer's Join? dialog asks after unlocking.
+- **Weave Web** (`apps/web/src/app.ts`): `/j/<code>#<secret>` leaves the address bar at once. The page opens the plan, and the welcome says who invites to what, or why the link no longer works. A name and a passkey are all it asks for: the passkey is made first, on the tap itself (Safari asks only then), and one put away is offered again; the 24 words come only to whoever asks to go on without a passkey, and otherwise wait, with a reminder from the second visit on. Making the account takes a use, which brings the invitation; once online, the steps run (`followOnboardLink` with `counted`) and the project opens. With an account in the browser already, the renderer's Join? dialog asks after unlocking.
 - **The desktop app:** Open link (or a link handed over) knows such links: who invites, to what, and Join.
 
 ## Link previews on web.martl.io
@@ -53,4 +53,4 @@ The creator's node keeps, sealed to itself, which invites belong to which link:
 ## Not in it
 
 - **Playing in the browser** is the web branch's rooms over the storage node's relay (step 9 of docs/web-stage2.md). The link opens the project with its Play, as far as that works on the web.
-- **Name and avatar after the passkey, words last:** the web's onboarding still asks the name first and shows the words right after.
+- **Name and avatar after the passkey:** the web's onboarding still asks the name first.
