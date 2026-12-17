@@ -44,6 +44,7 @@ final class ViewHostViewController: UIViewController {
         super.viewDidLoad()
         view.backgroundColor = Theme.ground
         navigationItem.largeTitleDisplayMode = .never
+        if case .board(let place, let board) = source { LinkMaker.offer(on: self, to: LinkAim(space: place, board: board, title: title ?? board)) }
         // What stands here while there is no view: what it is on a card, with what to do about it.
         heading.font = Theme.font(22, .bold, rounded: true, like: .title2)
         heading.textColor = Theme.ink

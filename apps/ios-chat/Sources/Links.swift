@@ -108,12 +108,38 @@ enum Links {
     /// The same for an invitation that is a page: it may lead into several places.
     private static func welcome(_ link: String, from screen: UIViewController) async throws {
         let look: Welcome = try await AppDelegate.node.call("lookAtOnboardLink", [link])
-        let to = look.spaces.isEmpty ? "" : " to " + look.spaces.map(\.name).joined(separator: ", ")
-        if look.mine { return tell("This is your own invitation\(to).", on: screen) }
-        if let only = look.spaces.first, look.spaces.allSatisfy(\.member) { return try await place(only.id, from: screen) }
-        ask(look.by.name.map { "\($0) invites you\(to)" } ?? "You're invited\(to)", look.welcome ?? "", yes: "Join", on: screen) {
-            let followed: Followed = try await AppDelegate.node.call("followOnboardLink", [link])
-            if let space = followed.open ?? followed.joined.first { show(space, from: screen) }
+        // The person's own, or one to where they are already: straight there.
+        if look.mine || (!look.spaces.isEmpty && look.spaces.allSatisfy(\.member)) { return try await follow(link, look, from: screen) }
+        let by = look.by.name ?? "Someone"
+        let new = look.spaces.filter { !$0.member }.map(\.name).joined(separator: ", ")
+        let what = new.isEmpty ? "You and \(by) become friends." : "You’ll be in \(new), and friends with \(by)."
+        ask(look.spaces.isEmpty ? "\(by) wants to connect with you. Become friends?" : "\(by) invites you to “\(look.title)”", [look.welcome.map { "“\($0)”" }, what].compactMap { $0 }.joined(separator: "\n\n"), yes: look.spaces.isEmpty ? "Become friends" : "Join", on: screen) {
+            try await follow(link, look, from: screen)
+        }
+    }
+
+    /// Follow it, and go where it leads: the place first, then the board or the post in it, which may still be on
+    /// its way when the person has only just joined.
+    private static func follow(_ link: String, _ look: Welcome, from screen: UIViewController) async throws {
+        let followed: Followed = try await AppDelegate.node.call("followOnboardLink", [link])
+        guard let space = followed.open ?? followed.joined.first else {
+            if !look.mine { tell("You and \(look.by.name ?? "they") are friends as soon as their Weave has heard of it.", on: screen) }
+            return
+        }
+        if space.waiting == true { return tell("You have asked to join \(space.name). It opens here once you're let in.", on: screen) }
+        show(space, from: screen)
+        guard let target = followed.target, target.post != nil || target.board != nil, let navigation = screen.navigationController, let arrived = navigation.topViewController else { return }
+        for _ in 0..<60 {
+            // Gone on by themselves: nothing more opens over them.
+            guard navigation.topViewController === arrived, arrived.presentedViewController == nil else { return }
+            if let id = target.post {
+                if let found: PlacedPost = try? await AppDelegate.node.call("post", [id]) {
+                    return navigation.pushViewController(ChatViewController(space: space, title: found.post.title, direct: true, post: found.post), animated: true)
+                }
+            } else if let name = target.board, let all = try? await AppDelegate.node.call("boards", [space.id]) as? [[String: Any]], let board = all.compactMap(Board.init).first(where: { $0.name == name }) {
+                return navigation.pushViewController(board.screen(in: space), animated: true)
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
         }
     }
 
@@ -190,13 +216,20 @@ private struct Welcome: Decodable {
     }
 
     let by: Invite.Person
+    let title: String
     let spaces: [Place]
     let welcome: String?
     let mine: Bool
 }
 
 private struct Followed: Decodable {
+    struct Target: Decodable {
+        let board: String?
+        let post: String?
+    }
+
     let open: Space?
+    let target: Target?
     let joined: [Space]
 }
 
@@ -340,7 +373,7 @@ final class LinkCard: UIControl {
     static func link(in text: String) -> String? {
         LinkText.parts(text).first {
             switch $0.target {
-            case .post, .place, .invite: return true
+            case .post, .place, .invite, .welcome: return true
             default: return false
             }
         }?.link
@@ -391,6 +424,9 @@ final class LinkCard: UIControl {
         case .invite(let link):
             guard let invite: Invite = try? await node.call("lookAtInvite", [link]) else { return Look(symbol: "envelope.fill", title: "Invitation", about: "It can't be read") }
             return Look(symbol: "envelope.open.fill", title: invite.space.name, about: invite.about)
+        case .welcome(let link):
+            // Nothing is asked for it before it is tapped: its storage node would learn who reads along.
+            return Look(symbol: "envelope.open.fill", title: "Invitation", about: "\(URL(string: link)?.host ?? "Weave") · Open")
         default:
             break
         }

@@ -20,6 +20,12 @@ struct Board {
         lens = (said["lens"] as? [String: Any])?["name"] as? String
     }
 
+    /// A board with a lens shows through it; any other shows its posts.
+    @MainActor
+    func screen(in space: Space) -> UIViewController {
+        lens == nil ? BoardViewController(space: space, board: self) : ViewHostViewController(.board(space: space.id, board: name), space: space.id, title: title)
+    }
+
     var symbol: String {
         if lens != nil { return "square.stack.3d.up.fill" }
         switch type {
@@ -187,6 +193,7 @@ final class BoardsViewController: UITableViewController {
             talk.accessibilityLabel = "Chat"
             talk.tintColor = Theme.ink
             navigationItem.rightBarButtonItems = [add, talk]
+            LinkMaker.offer(on: self, to: LinkAim(space: space.id, title: space.name))
         }
         watching = NotificationCenter.default.addObserver(forName: .weaveEvent, object: nil, queue: .main) { [weak self] event in
             guard let self, let scope = event.userInfo?["scope"] as? String, scope.hasSuffix(self.space.id) else { return }
@@ -278,9 +285,7 @@ final class BoardsViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         let board = boards[indexPath.row]
-        // A board with a lens shows through it; any other shows its posts.
-        let next: UIViewController = board.lens == nil ? BoardViewController(space: space, board: board) : ViewHostViewController(.board(space: space.id, board: board.name), space: space.id, title: board.title)
-        navigationController?.pushViewController(next, animated: true)
+        navigationController?.pushViewController(board.screen(in: space), animated: true)
     }
 }
 
@@ -374,6 +379,7 @@ final class BoardViewController: UITableViewController {
         write.accessibilityLabel = "New post"
         write.tintColor = Theme.ink
         navigationItem.rightBarButtonItem = write
+        LinkMaker.offer(on: self, to: LinkAim(space: space.id, board: board.name, title: board.title))
         watching = NotificationCenter.default.addObserver(forName: .weaveEvent, object: nil, queue: .main) { [weak self] event in
             guard let self, let scope = event.userInfo?["scope"] as? String, scope.hasSuffix(self.space.id) else { return }
             self.load()

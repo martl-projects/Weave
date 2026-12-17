@@ -14,6 +14,23 @@ struct Space: Decodable {
     let kind: String
     let name: String
     let channels: [Channel]?
+    /// The person may invite into it.
+    let mayInvite: Bool?
+    /// They asked to join and wait for an answer.
+    let waiting: Bool?
+}
+
+/// Someone who asked to join with a link of the person's that needs their yes (`knocks`).
+struct Knock: Decodable {
+    struct Place: Decodable { let name: String }
+
+    let id: String
+    let space: Place
+    let did: String
+    let name: String?
+    let note: String
+
+    var who: String { name ?? "Someone" }
 }
 
 /// A message, as the node gives it (`messages`).
@@ -197,7 +214,11 @@ final class ChatsViewController: UITableViewController {
             let action = chat.muted
                 ? UIAction(title: "Notify again", image: UIImage(systemName: "bell")) { _ in self?.mute(chat, false) }
                 : UIAction(title: "Mute", image: UIImage(systemName: "bell.slash")) { _ in self?.mute(chat, true) }
-            return UIMenu(children: [action])
+            guard !chat.direct, chat.space.mayInvite == true else { return UIMenu(children: [action]) }
+            let link = UIAction(title: "Make a link", image: UIImage(systemName: "link")) { _ in
+                self.map { LinkMaker.open(LinkAim(space: chat.space.id, title: chat.title), from: $0) }
+            }
+            return UIMenu(children: [link, action])
         }
     }
 
@@ -208,6 +229,9 @@ final class ChatsViewController: UITableViewController {
     /// What the list shows now: the chats, or the projects.
     private var rows: [Chat] { pick.selectedSegmentIndex == 1 ? projects : chats }
     private let whose = UILabel()
+    /// Who waits to be let in: the first of them, to answer.
+    private let knocking = UIButton(type: .system)
+    private var knocks: [Knock] = []
     private var loading = false
     private var again = false
 
@@ -226,10 +250,13 @@ final class ChatsViewController: UITableViewController {
         pick.setTitleTextAttributes([.foregroundColor: Theme.soft, .font: Theme.font(14, .semibold, rounded: true)], for: .normal)
         pick.setTitleTextAttributes([.foregroundColor: Theme.ink, .font: Theme.font(14, .semibold, rounded: true)], for: .selected)
         pick.addTarget(self, action: #selector(picked), for: .valueChanged)
-        let heading = UIStackView(arrangedSubviews: [head, whose, pick])
+        knocking.addTarget(self, action: #selector(answerKnock), for: .touchUpInside)
+        knocking.isHidden = true
+        let heading = UIStackView(arrangedSubviews: [head, whose, knocking, pick])
         heading.axis = .vertical
         heading.spacing = 2
         heading.setCustomSpacing(14, after: whose)
+        heading.setCustomSpacing(14, after: knocking)
         heading.isLayoutMarginsRelativeArrangement = true
         heading.layoutMargins = UIEdgeInsets(top: 0, left: 20, bottom: 14, right: 20)
         heading.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 128)
@@ -273,6 +300,7 @@ final class ChatsViewController: UITableViewController {
                 if self.whose.text == nil, let name = (try? await node.state())?.name { self.whose.text = "\(name) · on this phone's own node" }
                 let spaces: [Space] = try await node.call("spaces")
                 let directs: [Direct] = (try? await node.call("chats")) ?? []
+                self.show(knocks: (try? await node.call("knocks")) ?? [])
                 var chats = directs.map { Chat(space: $0.space, title: $0.peer.name ?? String($0.peer.did.suffix(8)), direct: true, people: [$0.peer.did], preview: $0.last.map { ($0.mine ? "You: " : "") + LinkText.plain($0.text) } ?? "", time: Times.date($0.last?.time)) }
                 for group in spaces where group.kind == "group" {
                     // What was last said there, for its line.
@@ -307,6 +335,48 @@ final class ChatsViewController: UITableViewController {
                 self.navigationItem.prompt = error.localizedDescription
             }
         }
+    }
+
+    private func show(knocks now: [Knock]) {
+        knocks = now
+        if let first = now.first {
+            var look = UIButton.Configuration.tinted()
+            look.baseBackgroundColor = Theme.mint
+            look.baseForegroundColor = Theme.ink
+            look.image = UIImage(systemName: "hand.wave.fill")
+            look.imagePadding = 8
+            look.title = now.count == 1 ? "\(first.who) wants to join \(first.space.name)" : "\(first.who) and \(now.count - 1) more want to join"
+            look.titleLineBreakMode = .byTruncatingTail
+            knocking.configuration = look
+        }
+        guard knocking.isHidden != now.isEmpty, let heading = tableView.tableHeaderView else { return }
+        knocking.isHidden = now.isEmpty
+        heading.frame.size.height = now.isEmpty ? 128 : 182
+        tableView.tableHeaderView = heading
+    }
+
+    @objc private func answerKnock() {
+        guard let knock = knocks.first else { return }
+        let answer = { [weak self] (yes: Bool) in
+            Task { @MainActor in
+                do {
+                    try await AppDelegate.node.call("answerKnock", [["knock": knock.id, "accept": yes]])
+                    // Answered: gone at once, whatever the list is still reading.
+                    if let self { self.show(knocks: self.knocks.filter { $0.id != knock.id }) }
+                } catch {
+                    Log.say("chat [knocks] not answered: \(error.localizedDescription)")
+                    let say = UIAlertController(title: nil, message: error.localizedDescription, preferredStyle: .alert)
+                    say.addAction(UIAlertAction(title: "OK", style: .default))
+                    self?.present(say, animated: true)
+                }
+                self?.load()
+            }
+        }
+        let ask = UIAlertController(title: "\(knock.who) wants to join \(knock.space.name)", message: knock.note.isEmpty ? "They came with a link of yours." : "“\(knock.note)”", preferredStyle: .alert)
+        ask.addAction(UIAlertAction(title: "Decide later", style: .cancel))
+        ask.addAction(UIAlertAction(title: "Decline", style: .destructive) { _ in _ = answer(false) })
+        ask.addAction(UIAlertAction(title: "Let in", style: .default) { _ in _ = answer(true) })
+        present(ask, animated: true)
     }
 
     @objc private func picked() {

@@ -108,6 +108,12 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             boards.tintColor = Theme.ink
             navigationItem.rightBarButtonItem = boards
         }
+        // A link to here: to the post, or to the group.
+        if let post {
+            LinkMaker.offer(on: self, to: LinkAim(space: space.id, post: post.id, title: post.title))
+        } else if !direct {
+            LinkMaker.offer(on: self, to: LinkAim(space: space.id, title: space.name))
+        }
 
         // The line to write in: a pill on a bar of frosted glass, the stream running under it.
         let bar = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))

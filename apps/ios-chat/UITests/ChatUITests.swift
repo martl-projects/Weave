@@ -18,6 +18,8 @@ final class ChatUITests: XCTestCase {
         // A check asks nobody for notifications: iOS's question would stand over the screens it looks at.
         app.launchEnvironment["WEAVE_CHECK"] = "1"
         if let bootstrap = said["WEAVE_BOOTSTRAP"], !bootstrap.isEmpty { app.launchEnvironment["WEAVE_BOOTSTRAP"] = bootstrap }
+        // Where links are made here: the check's own page, not Weave Web's.
+        if let page = said["WEAVE_LINK_PAGE"] { app.launchEnvironment["WEAVE_LINK_PAGE"] = page }
         app.launch()
 
         // The start: no account yet. The link is typed where a person would paste it.
@@ -44,7 +46,21 @@ final class ChatUITests: XCTestCase {
         app.navigationBars.buttons.element(boundBy: 0).tap()
         app.buttons["Chats"].tap()
         links(app)
+        // Someone came with a link that asks first: said above the chats, and let in from there.
+        let knock = app.buttons["Jonas wants to join Lesezeichen"]
+        let knocked = knock.waitForExistence(timeout: 150)
+        shot("2j-knock")
+        XCTAssertTrue(knocked, "nobody knocked: " + app.buttons.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        knock.tap()
+        XCTAssertTrue(app.alerts.buttons["Let in"].waitForExistence(timeout: 10), "the knock didn't ask")
+        shot("2k-knock-ask")
+        app.alerts.buttons["Let in"].tap()
+        // Out of sight: a hidden button still counts as there.
+        let answered = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isHittable == NO"), object: knock)], timeout: 30) == .completed
+        shot("2l-knock-answered")
+        XCTAssertTrue(answered, "the knock still waits after its answer")
         group.tap()
+        makeLink(app)
 
         // What the computer said before the link.
         XCTAssertTrue(line("Hallo vom Computer").waitForExistence(timeout: 30), "the group's messages didn't come")
@@ -249,8 +265,48 @@ final class ChatUITests: XCTestCase {
         shot("2g-link-joined")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.buttons["Garten, You're in · Open"].waitForExistence(timeout: 20), "the invitation's card doesn't say that the person is in")
+        // A link of Weave Web's leads to a post in a project: asked, joined, and the post is open.
+        app.buttons["Invitation, 127.0.0.1 · Open"].tap()
+        let join = app.alerts.buttons["Join"]
+        XCTAssertTrue(join.waitForExistence(timeout: 30), "the link didn't ask: " + app.alerts.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        shot("2h-link-page")
+        join.tap()
+        XCTAssertTrue(app.buttons["vote"].waitForExistence(timeout: 150), "the link didn't lead to its post")
+        XCTAssertTrue(app.staticTexts["Was blüht im Winter?"].exists, "another post opened")
+        sleep(2)
+        shot("2i-link-page-post")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Balkon"].waitForExistence(timeout: 20), "the post's project isn't under it")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.navigationBars["Lesezeichen"].waitForExistence(timeout: 20), "the chat didn't come back")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["Familie"].waitForExistence(timeout: 20), "the list didn't come back")
+    }
+
+    /// A link for the group, made in the three steps the desktop has; the check's starter follows it afterwards.
+    private func makeLink(_ app: XCUIApplication) {
+        let share = app.navigationBars.buttons["Share"]
+        XCTAssertTrue(share.waitForExistence(timeout: 20), "the group offers no link")
+        share.tap()
+        let message = app.textFields["link-message"]
+        XCTAssertTrue(message.waitForExistence(timeout: 20), "the link's first step didn't come")
+        message.tap()
+        message.typeText("Komm rein\n")
+        shot("3a-link-who")
+        app.buttons["Next"].tap()
+        XCTAssertTrue(app.switches["Needs confirmation"].waitForExistence(timeout: 10), "the second step didn't come")
+        shot("3b-link-access")
+        app.buttons["Next"].tap()
+        XCTAssertTrue(app.switches["No link preview"].waitForExistence(timeout: 10), "the third step didn't come")
+        sleep(2)
+        shot("3c-link-preview")
+        app.buttons["Make the link"].tap()
+        let made = app.staticTexts["link-made"]
+        XCTAssertTrue(made.waitForExistence(timeout: 60), "the link wasn't made: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        shot("3d-link-made")
+        if let folder = said["WEAVE_SHOTS"] { try? made.label.write(toFile: folder + "/made-link.txt", atomically: true, encoding: .utf8) }
+        app.buttons["Done"].tap()
+        XCTAssertTrue(line("Hallo vom Computer").waitForExistence(timeout: 20), "the chat didn't come back")
     }
 
     /// A line of the chat that says this (after its time and its sender).

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import createTestnet from 'hyperdht/testnet.js';
-import { StorageNode, storageServer, WeaveNode, type StorageNetwork } from '@weave/node';
+import { PlanStore, StorageNode, storageServer, WeaveNode, type StorageNetwork } from '@weave/node';
 import { buildComponent } from '../../../packages/node/test/helpers/components.ts';
 import { folderWith, releaseFolder } from '../../../packages/node/test/helpers/release.ts';
 import { simulator } from './simulators.ts';
@@ -66,11 +66,14 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
     const store = mkdtempSync(join(tmpdir(), 'weave-chat-storage-'));
     const pcDir = mkdtempSync(join(tmpdir(), 'weave-chat-pc-'));
     const katiDir = mkdtempSync(join(tmpdir(), 'weave-chat-kati-'));
+    const jonasDir = mkdtempSync(join(tmpdir(), 'weave-chat-jonas-'));
     const shots = process.env.WEAVE_IOS_SHOTS ?? mkdtempSync(join(tmpdir(), 'weave-chat-shots-'));
     mkdirSync(shots, { recursive: true });
     // The storage node only takes the link's handover here.
     const network = (): StorageNetwork => ({ join: async () => {}, leave: async () => {}, announce: () => {}, destroy: async () => {} });
     const storage = await StorageNode.open({ dir: store, network });
+    // Anyone may put links here, as at Weave Web's.
+    PlanStore.allowIn(store, '*');
     const probe = createServer();
     await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));
     const url = 'http://127.0.0.1:' + (probe.address() as AddressInfo).port;
@@ -80,7 +83,9 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
     const pc = WeaveNode.init('Lena', pcDir);
     // Someone else, who invites.
     const kati = WeaveNode.init('Kati', katiDir);
-    if (testnet) for (const node of [pc, kati]) node.config = { ...node.config, bootstrap: testnet.bootstrap };
+    // And someone new, who comes with links of the account's.
+    const jonas = WeaveNode.init('Jonas', jonasDir);
+    if (testnet) for (const node of [pc, kati, jonas]) node.config = { ...node.config, bootstrap: testnet.bootstrap };
     let answering: ReturnType<typeof setInterval> | undefined;
     try {
       await pc.createGroup('Familie');
@@ -105,7 +110,16 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       await pc.say({ space: 'Lesezeichen', text: 'Lies das https://example.org/weave mal' });
       await pc.say({ space: 'Lesezeichen', text: `Unser Plan: ${plan.url}` });
       await pc.say({ space: 'Lesezeichen', text: `Von Kati: ${await kati.invite('Garten')}` });
+      // Kati's link to a post in a project of hers, as Weave Web makes it.
+      await kati.createProject({ name: 'Balkon' });
+      const bloom = await kati.submit({ space: 'Balkon', title: 'Was blüht im Winter?', text: 'Vorschläge bitte.' });
+      const led = await kati.createOnboardLink({ target: { kind: 'post', space: 'Balkon', post: bloom.id }, page: url, welcome: 'Schön, dass du mitmachst' });
+      await pc.say({ space: 'Lesezeichen', text: `Und das: ${led.link}` });
       await pc.goOnline();
+      // Jonas comes with a link that asks first: the phone lets him in.
+      const asks = await pc.createOnboardLink({ target: { kind: 'space', space: 'Lesezeichen' }, page: url, ask: true });
+      await jonas.goOnline();
+      await jonas.followOnboardLink(asks.link);
       const linked = await pc.linkBrowser({ url, name: 'iphone' });
       // The computer answers what the phone writes.
       let answered = false;
@@ -146,7 +160,7 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       }
       const bootstrap = (testnet?.bootstrap ?? []).map((b: { host: string; port: number }) => `${b.host}:${b.port}`).join(',');
       // xcodebuild hands what starts with TEST_RUNNER_ to the test, without that.
-      const env = { ...process.env, TEST_RUNNER_WEAVE_LINK: linked.link, TEST_RUNNER_WEAVE_BOOTSTRAP: bootstrap, TEST_RUNNER_WEAVE_SHOTS: shots, TEST_RUNNER_WEAVE_VIEWS: views ? '1' : '0' };
+      const env = { ...process.env, TEST_RUNNER_WEAVE_LINK: linked.link, TEST_RUNNER_WEAVE_BOOTSTRAP: bootstrap, TEST_RUNNER_WEAVE_SHOTS: shots, TEST_RUNNER_WEAVE_LINK_PAGE: url, TEST_RUNNER_WEAVE_VIEWS: views ? '1' : '0' };
       const build = spawn('xcodebuild', ['test', '-project', 'WeaveChat.xcodeproj', '-scheme', 'WeaveChat', '-only-testing:WeaveChatUITests/ChatUITests', '-destination', `platform=iOS Simulator,id=${device}`, '-derivedDataPath', join(app, 'build-sim'), 'CODE_SIGNING_ALLOWED=NO'], { cwd: app, env });
       let out = '';
       build.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
@@ -156,6 +170,16 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       const said = out.split('\n').filter((line) => /error:|failed|XCTAssert|passed|\*\* TEST/i.test(line)).slice(-40).join('\n');
       console.log(`pictures of the screens: ${shots}\n${said}`);
       expect(code, said).toBe(0);
+      // The link made on the phone lets someone new into its group, with its message.
+      const made = readFileSync(join(shots, 'made-link.txt'), 'utf8').trim();
+      expect(await jonas.lookAtOnboardLink(made)).toMatchObject({ title: 'Familie', welcome: 'Komm rein', spaces: [{ name: 'Familie', kind: 'group', member: false }] });
+      expect(storage.plans.preview(new URL(made).pathname.split('/').pop()!)).toMatchObject({ live: true, preview: { title: 'Familie', text: 'Lena invites you to Familie on Weave' } });
+      expect((await jonas.followOnboardLink(made)).target).toMatchObject({ kind: 'space', space: { name: 'Familie' } });
+      expect((await jonas.spaces()).map((s) => s.name)).toContain('Familie');
+      // And he is in where the phone let him in.
+      const isIn = async () => (await jonas.spaces()).some((s) => s.name === 'Lesezeichen' && !s.waiting);
+      for (let i = 0; i < 100 && !(await isIn()); i++) await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(await isIn()).toBe(true);
       const texts = (await pc.messages('Familie')).map((m: { text: string }) => m.text);
       expect(texts).toEqual(expect.arrayContaining(['Hallo vom Computer', 'Hallo vom Telefon', 'Antwort vom Computer']));
       // The reaction and the answer from the phone are with the computer, on the line they were meant for.
@@ -185,11 +209,12 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       clearInterval(answering);
       await pc.close().catch(() => {});
       await kati.close().catch(() => {});
+      await jonas.close().catch(() => {});
       served.closeAllConnections();
       served.close();
       await storage.close();
       await testnet?.destroy();
-      for (const folder of [store, pcDir, katiDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+      for (const folder of [store, pcDir, katiDir, jonasDir]) rmSync(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
   }, 1_500_000);
 });
