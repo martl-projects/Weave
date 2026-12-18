@@ -131,12 +131,15 @@ what comes next. So a Weave that takes one says so, in `chats` of its `weave.kem
 "weave/kem-chats/v1" and the KEM key. One that said its KEM key without it says it once more. Until **both** have said
 it, the chat goes on under the derived key, X25519 alone, rather than falling silent.
 
+**In the app.** A line above a direct chat says which it is (`ChatInfo.quantum`): safe, safe from the next message on, or
+not yet, and whose Weave it waits for. It speaks of what is said next; the line's explanation says that older messages may
+be sealed the previous way.
+
 **What stays open.**
 
 - What was said before the handout is in the logs under the derived key and stays readable to whoever breaks X25519.
 - A person with a device still on an older Weave: once their updated one has said `chats`, the old one can't read new
   direct messages until it is updated.
-- Nothing in the app says yet whether a chat has moved.
 - An always-on node hands out no keys. An agent there that writes first in a chat writes under the derived key, until one
   of the two people's computers has handed one out.
 - No forward secrecy: whoever gets a person's encryption key opens the handouts too. That takes a ratchet, which is a

@@ -1769,6 +1769,11 @@ export interface ChatInfo {
   /** Still friends; if not, the chat is read-only. */
   friend: boolean;
   last?: { text: string; time: string; mine: boolean };
+  /**
+   * Whether what is said here next is safe from quantum computers (docs/post-quantum.md, step 2): `safe`: sealed with a
+   * key handed out hybrid; `next`: from the next message on; `them`, `me`: not until their Weave, or ours, takes such keys.
+   */
+  quantum: 'safe' | 'next' | 'them' | 'me';
 }
 
 /** Someone a project's maintainers are asked about. */

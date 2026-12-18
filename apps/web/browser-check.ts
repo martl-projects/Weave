@@ -686,6 +686,19 @@ try {
     await tab.run(`location.hash = '#/'`);
     await shows('the reminder of the words', 'a.notice[href="#/keys"]');
     passed('the next visit reminds them of their words');
+    // Friends with Lena by her link: their chat says how it is sealed, safe from quantum computers once something is said.
+    const tabCall = <T>(method: string, ...args: unknown[]) => tab.run<{ result?: T; error?: string }>(`window.weave.call(${JSON.stringify(method)}, ...${JSON.stringify(args)})`);
+    type Chat = { space: { id: string }; peer: { name?: string }; friend: boolean; quantum: string };
+    let chat: Chat | undefined;
+    await until('the chat with Lena', async () => !!(chat = (await tabCall<Chat[]>('chats')).result?.find((c) => c.friend && c.peer.name === 'Lena')), 60_000);
+    const said = await tabCall('say', { space: chat!.space.id, text: 'Hallo Lena' });
+    if (said.error) throw new Error(`saying something to Lena: ${said.error}`);
+    await tab.run(`location.hash = '#/d/${chat!.space.id}'`);
+    await shows('that the chat is safe', '.chat-seal[data-seal="safe"]');
+    await tab.run(`document.querySelector('.chat-seal summary').click()`);
+    await sleep(300);
+    await shot('chat-seal.png');
+    passed('a direct chat is sealed safe from quantum computers, and says so');
     tab.close();
     await browser.send('Target.disposeBrowserContext', { browserContextId: context });
     browser.close();

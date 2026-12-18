@@ -1,6 +1,6 @@
 import { type Access, type Board, type BoardRight, type BoardRule, type Did, EDGE_KINDS, type EdgeEvent, type Entry, type EventFields, type Inner, type Invite, type Issue, type Json, KEY_KINDS, KIND_ADMIT, KIND_AGENT_APPROVE, KIND_BOARD_KEY, KIND_BOARD_SEALED, KIND_CARRY, KIND_GIFT, KIND_HISTORY, KIND_INVITE, KIND_JOIN, KIND_KMS, KIND_KNOCK_PENDING, KIND_LEAVE, KIND_MAINTAINER, KIND_MANAGED, KIND_MEMBERSHIP_PENDING, KIND_MSG, KIND_REKEY, KIND_WIDGET, KIND_REMOVE, KIND_REPLY, KIND_ROSTER, KIND_SAVE, KIND_SEALED, KIND_SETTLE, KIND_SHRED, KIND_SPACE_CREATE, KIND_VISITORS, type Member, type Message, type Post, type Proposal, type Reaction, type Reply, SERVICE_PREFIX, type SaveMode, type Score, type Sealed, type SessionStamp, type SpaceKeys, type SpaceKind, type SpaceState, type Thread, type VisitorRule, WeaveError, type WeaveRecord, type WireItemV2, accessOf, b64u, boardKeyFor, boardName, boardOfEvents, boardOfInner, boardRulesOf, boardsOf, boxTo, canonicalIdV2, canonicalJson, canonicalKind, classOf, coauthorsOf, currentEpoch, epochsToShare, friendsOf, gift, innerHash, inviteRightsOf, isDid, isWellFormedV2, isWireItemV2, issuesOf, keyHolders, lifetimeOf, managersOf, mayDo, mayDoAt, mayUse, newBoardKey, open, openBoard, openBoardKey, openGift, openIn, openRekey, overBudget, parseBlobRef, parseScope, permits, postUrl, postsOf, proposalsOf, readersOf, recordOfV2, rekey, savesOf, scoresOf, seal, sealFor, sealForBoard, selfKey, shortPrefixes, socialGraph, spaceScope, spaceState, tooLong, verifyEventV2, visibleIn, visitorCounts, holdMessage, publicKeyFromDid, sign, verify, KIND_LENS_GUEST, openGuestNote, guestsOf, type GuestNote, boxHybrid, isHybridBox, kemKeyOf, weakBoardKeys } from '@weave/core';
 import type { HeldSpace, PeerIdentity, SpaceAccess, SwarmNode } from '@weave/net';
-import { type Actor, type Admission, type BoardInfo, type FeedItem, type HomeSource, type IssueInfo, type MessageInfo, PROJECT_STATUSES, type PostInfo, type ProjectPage, type ProjectStatus, type ProposalInfo, type ReactionInfo, type ReplyInfo, type SpaceInfo, type SpaceRef, type ThreadInfo } from './backend.ts';
+import { type Actor, type Admission, type ChatInfo, type BoardInfo, type FeedItem, type HomeSource, type IssueInfo, type MessageInfo, PROJECT_STATUSES, type PostInfo, type ProjectPage, type ProjectStatus, type ProposalInfo, type ReactionInfo, type ReplyInfo, type SpaceInfo, type SpaceRef, type ThreadInfo } from './backend.ts';
 import type { People } from './people.ts';
 import { BROWSER_PREFIX, CARRIED_STATE, NODE_PREFIX, RECENT_HOLD_MS, SELF_SCOPE } from './shared.ts';
 import type { StoredSpace } from './spacestore.ts';
@@ -14,7 +14,7 @@ import type { Forgetting } from './retention.ts';
 import type { Services } from './services.ts';
 import type { Decoded, WeaveNode } from './node.ts';
 import { replicaOrder, photoOrderOf, photoPosesOf, DEFAULT_PAGE, carriedItem, meetTopic, summary, KIND_PAGE, KIND_SPACE_PHOTO } from './shared.ts';
-import { type Box, newSpace, directSpace, handDirectKey, kindNames, openBox, provingEpochs, takeDirectKeys } from '@weave/core';
+import { type Box, newSpace, directSpace, handDirectKey, kindNames, openBox, provingEpochs, takeDirectKeys, takesChatKeys } from '@weave/core';
 
 /** A rekey under every name it is written with (Replica.select asks for the names). */
 const REKEY_KINDS = kindNames(KIND_REKEY);
@@ -1034,6 +1034,13 @@ export class Kernel {
     if (!fields || !box || !this.core.tryOpen((me) => this.#opensBox(me, box))) return false;
     this.takeKeys(this.node.replica.write(this.node.identity, fields));
     return true;
+  }
+
+  /** How a direct chat seals what is said next (ChatInfo.quantum). */
+  directQuantum(space: StoredSpace, peer: Did): ChatInfo['quantum'] {
+    if (currentEpoch(space) !== provingEpochs(space)[0]) return 'safe';
+    if (!takesChatKeys(this.core.encryptionKeyOf(peer))) return 'them';
+    return takesChatKeys(this.core.encryptionKeyOf(this.node.identity.author)) ? 'next' : 'me';
   }
 
   #opensBox(me: Recipient, box: Box): true | undefined {

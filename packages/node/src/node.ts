@@ -3518,6 +3518,7 @@ export class WeaveNode implements Backend {
         space: this.#kernel.spaceInfo(space),
         peer: { did: peer, name: this.nameOf(peer) },
         friend,
+        quantum: this.#kernel.directQuantum(space, peer),
         ...(last ? { last: { text: (last.text || (last.file ? `📎 ${last.file.name}` : '')).slice(0, 140), time: last.time, mine: last.author === this.identity.author } } : {}),
       });
     }

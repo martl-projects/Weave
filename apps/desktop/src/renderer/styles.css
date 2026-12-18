@@ -1370,6 +1370,10 @@ button.session-title:hover { text-decoration: underline; }
 .question-text { white-space: pre-line; }
 
 /* An ⓘ (ui.tsx Info): inline, its explanation unfolds below the line it sits on. */
+.chat-seal { flex: none; padding: 3px 10px; font-family: var(--content-font); font-size: 12px; line-height: 1.5; }
+.chat-seal > .icon { vertical-align: -2px; }
+.chat-seal.safe { opacity: 0.75; }
+.chat-seal.safe:has(.info[open]) { opacity: 1; }
 .info { display: inline; }
 .info > summary { display: inline; list-style: none; cursor: pointer; opacity: 0.7; user-select: none; }
 .info > summary::-webkit-details-marker { display: none; }

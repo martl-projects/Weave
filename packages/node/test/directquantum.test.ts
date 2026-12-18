@@ -28,6 +28,8 @@ const handouts = (node: WeaveNode) => node.replica.events((e) => canonicalKind(e
 const chatOf = async (node: WeaveNode, peer: WeaveNode) => (await node.openChat(peer.identity.author)).id;
 const texts = async (node: WeaveNode, peer: WeaveNode) => (await node.messages(await chatOf(node, peer))).map((m) => m.text);
 const say = async (node: WeaveNode, peer: WeaveNode, text: string) => node.say({ space: await chatOf(node, peer), text });
+/** What the app says of someone's one chat. */
+const seal = async (node: WeaveNode) => (await node.chats())[0].quantum;
 /** What someone reads who has broken X25519: everything the derived keys open, on this node's log. */
 const withCurveBroken = (node: WeaveNode, peer: WeaveNode): string[] => {
   const keys = loadEncryptionKeys(node.home).map((k) => k.keys);
@@ -67,6 +69,8 @@ describe('direct chats, post-quantum', () => {
     await ada.reconcile();
     both(ada, old);
     expect(handouts(ada)).toHaveLength(0);
+    expect(await seal(ada)).toBe('them');
+    expect(await seal(old)).toBe('me');
     expect(await texts(old, ada)).toEqual(['as it was']);
     expect(withCurveBroken(ada, old)).toEqual(['as it was']);
 
@@ -75,8 +79,10 @@ describe('direct chats, post-quantum', () => {
     old.announceKem();
     expect(old.replica.events((e) => e.kind === KIND_KEM && e.author === old.identity.author)).toHaveLength(2);
     both(ada, old);
+    expect([await seal(ada), await seal(old)]).toEqual(['next', 'next']);
     await say(ada, old, 'from now on');
     both(ada, old);
+    expect([await seal(ada), await seal(old)]).toEqual(['safe', 'safe']);
     expect(await texts(old, ada)).toEqual(['as it was', 'from now on']);
     expect(withCurveBroken(ada, old)).toEqual(['as it was']);
   });

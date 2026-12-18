@@ -30,7 +30,7 @@ import { chooseWorker, SessionsView, WorkerChooser } from './sessions.tsx';
 import { Icon, type IconName } from './icons.tsx';
 import { api, applyMode, applySkin, bridge, bump, enrollLinkOpened, isActive, isUnread, loadMode, loadSkin, MODES, navigate, postRefOfHref, shortDid, SKINS, SPACE_LINK, spaceRoute, useApi, useRoute, useSeenTick, type AppState, type Mode, type Skin } from './lib.ts';
 import { boardIcon, FollowButton, postHref, PostList, PostView, spaceHref, spaceLabel, SortButtons, SubmitDialog } from './posts.tsx';
-import { attempt, Avatar, Menu, Modal, ProjectIcon, Sprite, toast, Toasts, WeaveMark } from './ui.tsx';
+import { attempt, Avatar, Info, Menu, Modal, ProjectIcon, Sprite, toast, Toasts, WeaveMark } from './ui.tsx';
 import { GroupIcon, SpacePhoto } from './avatar-editor.tsx';
 import { backFrom, fitHomeScreen, rememberOutside, useBarsFolded, useFoldPlay, useIsPhone, useSwipeBack } from './phonechrome.ts';
 import { AgentAvatar } from './avatar.tsx';
@@ -708,6 +708,18 @@ function SpaceScreen({ space, spaces, route, me, waiting, open, bars }: { space:
   );
 }
 
+/** Above a direct chat: whether what is said next is safe from quantum computers, and if not, what it waits for. */
+function ChatSeal({ chat, name }: { chat: ChatInfo; name: string }) {
+  const { t } = useTexts();
+  // A node from before says nothing; in a chat that is only read, nothing more is said.
+  if (!chat.quantum || (!chat.friend && chat.quantum !== 'safe')) return null;
+  return (
+    <div className={`chat-seal ${chat.quantum === 'safe' ? 'safe' : 'waits'}`} data-seal={chat.quantum}>
+      <Icon name={chat.quantum === 'safe' ? 'lock' : 'info'} size={14} /> {t(`chat.seal.${chat.quantum}`, { name })} <Info>{t(`chat.seal.${chat.quantum}.info`, { name })}</Info>
+    </div>
+  );
+}
+
 /** A direct chat with a friend: just the chat, Discord-DM style. */
 function DirectScreen({ chat, me, route, bars, open }: { chat: ChatInfo; me: Profile; route: string[]; bars: Bars; open(d: Dialog): void }) {
   const { data: members } = useApi(() => api<MemberInfo[]>('members', chat.space.id), [chat.space.id]);
@@ -740,6 +752,7 @@ function DirectScreen({ chat, me, route, bars, open }: { chat: ChatInfo; me: Pro
             </button>
           </span>
         </header>
+        <ChatSeal chat={chat} name={name} />
         <ChatView space={chat.space} channel="general" meDid={me.did} meName={me.name} members={members ?? []} />
       </section>
     </div>
