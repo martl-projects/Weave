@@ -3,7 +3,7 @@ import { classOf, innerHash } from './eventsV2.ts';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { KIND_SEALED } from './authority.ts';
 import { b64u, canonicalJson, utf8, type Json } from './bytes.ts';
-import { boxTo, open, openBox, pairKey, randomBytes, seal, type Box, type Sealed, boxHybrid } from './crypto.ts';
+import { boxTo, open, openBox, pairKey, randomBytes, seal, type Box, type Sealed, boxHybrid, isHybridBox, takesChatKeys } from './crypto.ts';
 import type { EventFields, SigningIdentity } from './events.ts';
 import type { EventView } from './records.ts';
 import { generateKeyPair, isDid, sign, verify, type Did, type KeyPair } from './keys.ts';
@@ -16,8 +16,9 @@ import { mayDo } from './authz.ts';
  *   group      a collection of people with their own chat; can be invited into projects
  *   project    something being built: a post with chat and boards (issues, ideas, releases, …)
  *   community  a board of posts that people join, like a subreddit, with its own chat
- *   direct     a chat between two friends; its key is derived from their two identities,
- *              so it needs no invite, and it has no membership events
+ *   direct     a chat between two friends; derived from their two identities, so it needs
+ *              no invite, and it has no membership events; what is said there is sealed with
+ *              a key either of them handed out (handDirectKey)
  *
  * All use the same machinery (v1): a shared symmetric key per epoch; removing
  * someone starts a new epoch whose key is boxed to everyone who stays. MLS
@@ -45,7 +46,7 @@ import { mayDo } from './authz.ts';
  *   weave.space.handover    {to}               the owner makes another member the owner (not for tiers)
  *   weave.space.close       {closed}           owner (groups) or maintainers: closed spaces are kept, read-only
  * in the clear, because the people concerned can't (yet, or any more) read the space:
- *   weave.space.rekey       {epoch, boxes}     new key for those who stay
+ *   weave.space.rekey       {epoch, boxes}     new key for those who stay; in a direct chat: its key, for the two
  *   weave.space.gift        {boxes}            a space's keys boxed to newly admitted people
  */
 export const KIND_SPACE_CREATE = 'weave.space.create';
@@ -252,9 +253,7 @@ const topicOfKey = (key: string): string => `space/${b64u.encode(sha256(new Uint
  * meets the others, and for every key from epoch `since` on (a member who missed several).
  */
 export const spaceTopics = (space: SpaceKeys, since = Infinity): string[] =>
-  Object.keys(space.keys)
-    .map(Number)
-    .sort((a, b) => b - a)
+  provingEpochs(space)
     .filter((epoch, i) => i < 2 || epoch >= since)
     .map((epoch) => topicOfKey(space.keys[String(epoch)]));
 
@@ -299,7 +298,74 @@ export function directSpace(me: { author: Did; keys: KeyPair | KeyPair[] }, peer
   return { kind: 'direct', id: derive('id').slice(0, 22), name: '', founder: meFirst ? me.author : peer, secret: derive('topic'), keys };
 }
 
-export const currentEpoch = (space: SpaceKeys): number => Math.max(...Object.keys(space.keys).map(Number));
+/**
+ * A direct chat's handed-out keys (docs/post-quantum.md, step 2) have epochs of their own: this, plus the epoch of the
+ * pair of encryption keys it was boxed to.
+ */
+const HANDED = 1_000_000_000;
+const isHanded = (space: Pick<SpaceKeys, 'kind'>, epoch: number): boolean => space.kind === 'direct' && epoch >= HANDED;
+
+/**
+ * The epochs whose keys prove a space to a peer and give its meeting points, newest first: all, but a direct chat's
+ * handed-out ones. Both sides derive the others on their own, so they meet whether or not the handout has arrived.
+ */
+export const provingEpochs = (space: Pick<SpaceKeys, 'kind' | 'keys'>): number[] =>
+  Object.keys(space.keys)
+    .map(Number)
+    .filter((epoch) => !isHanded(space, epoch))
+    .sort((a, b) => b - a);
+
+/**
+ * The epoch everything new is sealed with: the newest. In a direct chat, the key handed out for the newest pair of
+ * encryption keys, and the pair's own while there is none; never one handed out for an older pair (an encryption key
+ * is replaced because the old one may be known to someone).
+ */
+export const currentEpoch = (space: SpaceKeys): number => {
+  const newest = provingEpochs(space)[0];
+  return space.kind === 'direct' && space.keys[String(HANDED + newest)] ? HANDED + newest : newest;
+};
+
+/**
+ * A direct chat's key, made by one of the two and boxed to both, hybrid (X25519 and ML-KEM-768): what is said from
+ * then on can't be read by whoever keeps the log until a quantum computer breaks X25519. Undefined when there is one
+ * for the newest pair of encryption keys, or while one of the two doesn't take such a key (takesChatKeys).
+ */
+export function handDirectKey(space: SpaceKeys, people: [Did, Did], encryptionKeyOf: EncryptionKeyOf = sameKey): EventFields | undefined {
+  const pair = currentEpoch(space);
+  if (space.kind !== 'direct' || isHanded(space, pair) || !people.every((did) => takesChatKeys(encryptionKeyOf(did)))) return undefined;
+  const epoch = HANDED + pair;
+  const key = b64u.encode(randomBytes(32));
+  const boxes: Record<string, Box> = {};
+  for (const did of people) boxes[did] = boxTo(encryptionKeyOf(did), { space: space.id, epoch, key });
+  return { kind: KIND_REKEY, scope: spaceScope(space), body: { epoch, boxes } };
+}
+
+/**
+ * Put the keys handed out in a direct chat with the derived ones: `events` are the handouts by the two people, `open`
+ * opens a box with any of my encryption keys. Both may hand one out at once: everyone seals with the one whose event
+ * has the lowest id, and reads with all. Only handouts boxed to both, hybrid, for a pair of keys we know. Says whether
+ * there was a new one.
+ */
+export function takeDirectKeys<E extends EventView & { id: string }>(space: SpaceKeys, people: [Did, Did], events: E[], open: (event: E) => { epoch: number; key: string } | undefined): boolean {
+  const found = new Map<string, string[]>();
+  for (const event of [...events].sort((a, b) => (a.id < b.id ? -1 : 1))) {
+    const boxes = (event.body as { boxes?: Record<string, unknown> } | null)?.boxes;
+    if (!people.includes(event.author) || !people.every((did) => isHybridBox(boxes?.[did]))) continue;
+    const opened = open(event);
+    if (!opened || !isHanded(space, opened.epoch) || !space.keys[String(opened.epoch - HANDED)] || b64u.decode(opened.key).length !== 32) continue;
+    const keys = found.get(String(opened.epoch)) ?? [];
+    if (!keys.includes(opened.key)) keys.push(opened.key);
+    found.set(String(opened.epoch), keys);
+  }
+  let news = false;
+  for (const [epoch, [first, ...others]] of found) {
+    const before = new Set([space.keys[epoch], ...(space.alternates?.[epoch] ?? [])]);
+    if (![first, ...others].every((key) => before.has(key))) news = true;
+    space.keys[epoch] = first;
+    if (others.length) (space.alternates ??= {})[epoch] = others;
+  }
+  return news;
+}
 
 const context = (space: Pick<SpaceKeys, 'kind' | 'id'>, epoch: number) => `weave/${space.kind}/v1:${space.id}:${epoch}`;
 /** What a space's events of one epoch are sealed with, beside the key: for opening them ahead of time (preopen.ts). */

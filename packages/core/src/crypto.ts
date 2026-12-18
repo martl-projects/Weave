@@ -139,19 +139,27 @@ export interface KemAnnouncement {
   key: Did;
   kem: string;
   sig: string;
+  /**
+   * The key's signature over "weave/kem-chats/v1" and the KEM key: this Weave also takes a direct chat's key handed out
+   * in a box (docs/post-quantum.md, step 2). One that only knows hybrid boxes (0.42, 0.43) doesn't say it, and gets none.
+   */
+  chats: string;
   [key: string]: Json;
 }
 
 const kemMessage = (kem: Uint8Array): Uint8Array => concat(utf8('weave/kem/v1'), kem);
+const kemChatsMessage = (kem: Uint8Array): Uint8Array => concat(utf8('weave/kem-chats/v1'), kem);
 
 /** What a key's holder publishes so that others seal to it hybrid. */
 export function announceKem(keys: { publicKey: Uint8Array; secretKey: Uint8Array }): KemAnnouncement {
   const kem = kemKeys(keys.secretKey).publicKey;
-  return { key: didFromPublicKey(keys.publicKey), kem: b64u.encode(kem), sig: b64u.encode(sign(kemMessage(kem), keys.secretKey)) };
+  return { key: didFromPublicKey(keys.publicKey), kem: b64u.encode(kem), sig: b64u.encode(sign(kemMessage(kem), keys.secretKey)), chats: b64u.encode(sign(kemChatsMessage(kem), keys.secretKey)) };
 }
 
 /** KEM keys known here, by the Ed25519 key each belongs to: public, checked, the same for every node in this process. */
 const kemKnown = new Map<Did, Uint8Array>();
+/** Those of them whose holder also takes a direct chat's key handed out (KemAnnouncement.chats). */
+const kemChats = new Set<Did>();
 
 /** Take a key's announcement if it is what it says; from then on boxes to that key are hybrid. A key's first word stands. */
 export function learnKem(announcement: unknown): boolean {
@@ -161,6 +169,7 @@ export function learnKem(announcement: unknown): boolean {
     const kem = b64u.decode(a.kem);
     if (kem.length !== KEM_PUBLIC_BYTES || !verify(b64u.decode(a.sig), kemMessage(kem), publicKeyFromDid(a.key))) return false;
     if (!kemKnown.has(a.key)) kemKnown.set(a.key, kem);
+    if (typeof a.chats === 'string' && sameBytes(kemKnown.get(a.key)!, kem) && verify(b64u.decode(a.chats), kemChatsMessage(kem), publicKeyFromDid(a.key))) kemChats.add(a.key);
     return true;
   } catch {
     return false;
@@ -169,6 +178,9 @@ export function learnKem(announcement: unknown): boolean {
 
 /** The ML-KEM key announced for an Ed25519 key, if one is known here. */
 export const kemKeyOf = (key: Did): Uint8Array | undefined => kemKnown.get(key);
+
+/** Does the holder of this encryption key take a direct chat's key handed out? */
+export const takesChatKeys = (key: Did): boolean => kemChats.has(key);
 
 /**
  * Encrypt to one identity: an ephemeral X25519 key agreed with the recipient's
@@ -226,7 +238,10 @@ const boxKey2 = (shared: Uint8Array, quantumSafe: Uint8Array, epk: Uint8Array, r
 /**
  * A key two identities share without ever exchanging it: each side combines its
  * own secret key with the other's public key (X25519), so both arrive at the
- * same value. Used for direct chats between friends.
+ * same value. It gives a direct chat its id, its meeting points and what
+ * proves it to a peer; what is said there is sealed with a key handed out
+ * hybrid (handDirectKey in spaces.ts) as soon as both sides take one, since
+ * X25519 alone falls to a quantum computer.
  */
 export function pairKey(secretKey: Uint8Array, publicKey: Uint8Array, peer: Did): Uint8Array {
   const mine = ed25519.utils.toMontgomery(publicKey);

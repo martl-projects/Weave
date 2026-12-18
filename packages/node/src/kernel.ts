@@ -14,7 +14,7 @@ import type { Forgetting } from './retention.ts';
 import type { Services } from './services.ts';
 import type { Decoded, WeaveNode } from './node.ts';
 import { replicaOrder, photoOrderOf, photoPosesOf, DEFAULT_PAGE, carriedItem, meetTopic, summary, KIND_PAGE, KIND_SPACE_PHOTO } from './shared.ts';
-import { newSpace, directSpace, kindNames } from '@weave/core';
+import { type Box, newSpace, directSpace, handDirectKey, kindNames, openBox, provingEpochs, takeDirectKeys } from '@weave/core';
 
 /** A rekey under every name it is written with (Replica.select asks for the names). */
 const REKEY_KINDS = kindNames(KIND_REKEY);
@@ -107,6 +107,8 @@ export class Kernel {
   /** Direct chats, derived (never stored) for everyone whose log this node holds: space id → space and the other person. */
   directs = new Map<string, { space: StoredSpace; peer: Did }>();
   directByPeer = new Map<Did, StoredSpace>();
+  /** Keys handed out in direct chats (post-quantum.md, step 2), by scope: put with a chat's keys whenever it is derived. */
+  #directHandouts = new Map<string, Map<string, WeaveRecord>>();
   contactCache?: { from: number; map: Map<Did, string | undefined> };
   /** Board-key events already looked at, so each box is tried once. */
   #boardKeysSeen = new Set<string>();
@@ -616,7 +618,7 @@ export class Kernel {
     }
     const held = (space: SpaceKeys): HeldSpace => ({
       space: spaceScope(space),
-      keys: Object.keys(space.keys).map(Number).sort((a, b) => b - a).map((epoch) => b64u.decode(space.keys[String(epoch)])),
+      keys: provingEpochs(space).map((epoch) => b64u.decode(space.keys[String(epoch)])),
       ...(this.core.spaces.has(space.id) && this.core.holding.pulled(space as StoredSpace) ? { pulled: { windowMs: RECENT_HOLD_MS } } : {}),
     });
     // Anyone whose log we hold can make our direct chat's key: only with those we chose to know does it let them in.
@@ -998,9 +1000,55 @@ export class Kernel {
     return changes;
   }
 
+  /** A direct chat's key, handed out by one of the two: kept for when the chat is derived, and taken now if it is. */
+  #takeDirectHandout(event: WeaveRecord): void {
+    const kept = this.#directHandouts.get(event.scope) ?? new Map<string, WeaveRecord>();
+    if (kept.has(event.id)) return;
+    this.#directHandouts.set(event.scope, kept.set(event.id, event));
+    const direct = this.directs.get(parseScope(event.scope)!.id);
+    // What came before its key is read again. (Our own handout on this device opens nothing that is here already.)
+    if (direct && this.#useDirectHandouts(direct.space, direct.peer) && event.signer !== this.node.identity.did) this.invalidateDecoded();
+  }
+
+  #useDirectHandouts(space: StoredSpace, peer: Did): boolean {
+    const events = [...(this.#directHandouts.get(spaceScope(space))?.values() ?? [])].filter((e) => {
+      const grant = e.signer === e.author ? undefined : this.node.replica.authority.grant(e.signer);
+      return (e.signer === e.author || (!!grant && permits(grant.permissions, KIND_REKEY))) && this.node.replica.authority.check(e).ok;
+    });
+    return events.length > 0 && takeDirectKeys(space, [this.node.identity.author, peer], events, (e) => this.core.tryOpen((me) => openRekey(e, me)));
+  }
+
+  /**
+   * Post-quantum (docs/post-quantum.md, step 2): a direct chat without a handed-out key gets one, boxed hybrid to the
+   * two, as soon as both take one. Before anything is written there, and at the node's rounds. Says whether it made one.
+   */
+  handDirect(space: StoredSpace): boolean {
+    const peer = this.directs.get(space.id)?.peer;
+    if (!peer || this.node.config.standby) return false;
+    // This node's key must be one that signs new keys (an always-on node's isn't, as a rule): a computer of its person's does it.
+    const grant = this.node.replica.authority.grant(this.node.identity.did);
+    if (this.node.identity.did !== this.node.identity.author && (!grant || !permits(grant.permissions, KIND_REKEY))) return false;
+    const fields = handDirectKey(space, [this.node.identity.author, peer], this.core.encryptionKeyOf);
+    // Only one we can open ourselves: a device that lacks our newest encryption key makes none.
+    const box = (fields?.body as { boxes?: Record<string, Box> } | undefined)?.boxes?.[this.node.identity.author];
+    if (!fields || !box || !this.core.tryOpen((me) => this.#opensBox(me, box))) return false;
+    this.takeKeys(this.node.replica.write(this.node.identity, fields));
+    return true;
+  }
+
+  #opensBox(me: Recipient, box: Box): true | undefined {
+    try {
+      openBox(me.keys.secretKey, me.keys.publicKey, box);
+      return true;
+    } catch {
+      return undefined;
+    }
+  }
+
   /** New epoch keys from a rekey, or a whole space gifted to us when a project admitted us. */
   takeKeys(event: WeaveRecord): void {
     if (canonicalKind(event.kind) === KIND_REKEY) {
+      if (parseScope(event.scope)?.kind === 'direct') return this.#takeDirectHandout(event);
       const space = this.core.spaces.get(parseScope(event.scope)?.id ?? '');
       // Judged by whether its author managed the space when they made it, not today (a member back after a handover still takes it).
       if (!space || !mayDoAt(this.state(space), event, 'manage').ok) return;
@@ -1283,6 +1331,7 @@ export class Kernel {
     let space = this.directByPeer.get(peer);
     if (!space) {
       space = { ...directSpace({ author: this.node.identity.author, keys: this.core.myEncryptionPairs() }, peer, this.node.replica.authority.encryptionKeys(peer)), entry: { topics: [peer], bootstrap: [] } };
+      this.#useDirectHandouts(space, peer);
       this.directByPeer.set(peer, space);
       this.directs.set(space.id, { space, peer });
       this.#announceSoon();

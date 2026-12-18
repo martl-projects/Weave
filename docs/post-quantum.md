@@ -13,7 +13,7 @@ X25519, and that falls to a quantum computer or to better cryptanalysis. Whoever
 | Where | Today | Step |
 |---|---|---|
 | A box to an identity (`boxTo`: a space's key to each member, invites, knocks, requests, settings) | ephemeral X25519 to the recipient's key | 1, built |
-| Direct chats (`pairKey`) | static X25519 between two identities, no forward secrecy | 2 |
+| Direct chats (`pairKey`) | static X25519 between two identities, no forward secrecy | 2, built |
 | A connection to a storage node (`wspeer.ts`) | ephemeral X25519 | 3 |
 | Identity and every signature | Ed25519 | 4 |
 
@@ -106,13 +106,41 @@ martl, 3.12.2026: migrate at once, latecomers get no box.
   the knocker reads the announcement first.
 - **A browser's and a phone's bundle** with `@noble/post-quantum` in it: built and checked on a device.
 
-## Step 2: direct chats
+## Step 2: direct chats (built)
 
-`pairKey` is X25519 between two long-lived keys: no forward secrecy, and both sides arrive at it without a message,
-so there is nothing to make hybrid. Replace it by a handout: the first to write makes a random key for the chat and
-boxes it (v2) to the other and to themselves, in the chat's own space, found by a tag both can compute. Old epochs
-stay readable with the old pair key; new messages use the handed-out key once both have a KEM key. A double ratchet
-would give forward secrecy per message; it is a larger change and not needed against recorded logs.
+martl, 18.12.2026: direct chats have to be safe from quantum computers too.
+
+`pairKey` is X25519 between two long-lived keys, and both sides arrive at it without a message, so there is nothing in
+it to make hybrid. It now gives a direct chat only its id, its meeting points and what proves it to a peer. What is said
+is sealed with a key one of the two made:
+
+- **The handout.** A random key, boxed hybrid (v2) to the two and nobody else, as a `weave.space.rekey` in the chat's
+  own space. Its epoch is 1,000,000,000 plus the epoch of the pair of encryption keys it was boxed to (`handDirectKey`,
+  `takeDirectKeys` in `spaces.ts`). It isn't stored: a node takes it from the log whenever it derives the chat.
+- **Who makes it, and when.** Whoever writes first, before the first thing sealed there (`publish`). And at a node's
+  rounds, for every friend, the one of the two whose key sorts first. Both at once: all read both, and everyone seals
+  with the one whose event has the lowest id, as in a group.
+- **What counts.** Only a handout by one of the two, from a key that may sign one, with a hybrid box for each of them.
+- **A replaced encryption key** makes a new pair, and so a new handout. One made for an older pair is never sealed with
+  again. The new encryption key's ML-KEM key is said right when it is made (before, only at the next start).
+- **Meeting doesn't change.** The derived keys still prove the chat, so two nodes sync whether or not the handout has
+  arrived, and nobody is "behind" in a direct chat.
+
+**Older Weaves.** 0.42 and 0.43 open hybrid boxes but ignore a handout in a direct chat: they would show nothing of
+what comes next. So a Weave that takes one says so, in `chats` of its `weave.kem`: the encryption key's signature over
+"weave/kem-chats/v1" and the KEM key. One that said its KEM key without it says it once more. Until **both** have said
+it, the chat goes on under the derived key, X25519 alone, rather than falling silent.
+
+**What stays open.**
+
+- What was said before the handout is in the logs under the derived key and stays readable to whoever breaks X25519.
+- A person with a device still on an older Weave: once their updated one has said `chats`, the old one can't read new
+  direct messages until it is updated.
+- Nothing in the app says yet whether a chat has moved.
+- An always-on node hands out no keys. An agent there that writes first in a chat writes under the derived key, until one
+  of the two people's computers has handed one out.
+- No forward secrecy: whoever gets a person's encryption key opens the handouts too. That takes a ratchet, which is a
+  larger change and not needed against recorded logs.
 
 ## Step 3: the connection to a storage node
 

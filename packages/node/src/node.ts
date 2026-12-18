@@ -1933,7 +1933,8 @@ export class WeaveNode implements Backend {
     // Nor a key that may not sign it (an always-on node's: rooms only): one of the person's computers says it.
     if (grant && !permits(grant.permissions, KIND_KEM)) return;
     try {
-      const said = new Set(this.replica.select({ kinds: [KIND_KEM], author: this.identity.author }).map((e) => (e.body as { key?: unknown } | null)?.key));
+      // (Said by a Weave from before direct chats' keys were handed out, without `chats`: once more, with it.)
+      const said = new Set(this.replica.select({ kinds: [KIND_KEM], author: this.identity.author }).map((e) => e.body as { key?: unknown; chats?: unknown } | null).filter((b) => typeof b?.chats === 'string').map((b) => b!.key));
       for (const key of this.#encryption) {
         if (said.has(key.did)) continue;
         this.replica.write(this.identity, { kind: KIND_KEM, scope: 'public', body: announceKem(key.keys) });
@@ -2025,6 +2026,8 @@ export class WeaveNode implements Backend {
     // On an always-on node, only an agent handed over for them writes in direct chats.
     if (space?.kind === 'direct' && input.as && this.#isLinkedNode && !this.#nodeAgents.readsDirectChats(input.as)) throw new Error(`${input.as} isn't one for your direct chats on this node: turn that on for it on one of your computers (weave agent can ${input.as} <kinds> --direct-chats)`);
     if (space?.kind === 'project') inner = this.#kernel.forBoard(space, inner);
+    // A direct chat's key is handed out, hybrid, before the first thing said under it (docs/post-quantum.md).
+    if (space?.kind === 'direct') this.#kernel.handDirect(space);
     const fields: EventFields = space ? sealFor(await this.#managed.cipherReady(space), inner) : inner;
     const event = this.replica.write(signer, fields);
     // A message: those here who asked for pushes, and gave me their address, hear of it (docs/web-push.md).
@@ -2793,6 +2796,12 @@ export class WeaveNode implements Backend {
         changed += this.#kernel.rotateForQuantum(space, state, before, () => this.#sayQuantum(space, state));
       }
     }
+    // Direct chats with friends: the one who comes first by their key hands it out, so the two don't both at once (who
+    // writes first does it in any case).
+    for (const friend of this.#kernel.friends()) {
+      const space = this.#kernel.direct(friend);
+      if (space.founder === this.identity.author && this.#kernel.handDirect(space)) changed++;
+    }
     mark('hybrid keys');
     const rekeys = this.#kernel.rekeysByScope();
     for (const space of [...this.#spaces.values()]) changed += this.#kernel.handMissedKeys(space, this.#kernel.state(space), rekeys);
@@ -3331,6 +3340,8 @@ export class WeaveNode implements Backend {
       this.#saveEncryption([...this.#encryption, enc]);
     }
     this.replica.write({ author: me, did: next.did, keys: next }, rotation(recoveryRoot(words, index + 2).did, retire, enc?.did));
+    // The new encryption key's ML-KEM key, at once: until it is said, others can't hand this person a key hybrid.
+    if (enc && this.replica.select({ kinds: [KIND_KEM], author: me }).length) this.announceKem();
     this.#kernel.invalidateDecoded();
     return this.identityInfo();
   }
