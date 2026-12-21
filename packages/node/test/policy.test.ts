@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { signEventV2 } from '@weave/core';
 import { WeaveNode, closeOpenStores } from '../src/index.ts';
+import { reach } from './helpers/asking.ts';
 import { OidcStub, VaultStub } from './helpers/stubs.ts';
 
 const dirs: string[] = [];
@@ -27,6 +28,7 @@ function dir(): string {
 }
 const sync = (from: WeaveNode, to: WeaveNode) => from.replica.events().forEach((e) => to.replica.ingest(e));
 const syncAll = (all: WeaveNode[]) => {
+  reach(all);
   for (let round = 0; round < 2; round++) for (const from of all) for (const to of all) if (from !== to) sync(from, to);
 };
 const settle = () => new Promise((r) => setTimeout(r, 300));

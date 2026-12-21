@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WeaveNode, closeOpenStores } from '../src/index.ts';
 import { forgetMachinePolicy } from '../src/machine.ts';
+import { reach } from './helpers/asking.ts';
 import { OidcStub, VaultStub } from './helpers/stubs.ts';
 
 const dirs: string[] = [];
@@ -28,6 +29,7 @@ function dir(): string {
 }
 const sync = (from: WeaveNode, to: WeaveNode) => from.replica.events().forEach((e) => to.replica.ingest(e));
 const syncAll = (all: WeaveNode[]) => {
+  reach(all);
   for (let round = 0; round < 2; round++) for (const from of all) for (const to of all) if (from !== to) sync(from, to);
 };
 const settle = () => new Promise((r) => setTimeout(r, 300));
@@ -131,22 +133,28 @@ describe('the company in its user management and device management', { timeout: 
     const acme = await company('acme-devices');
     await expect(acme.companyAction({ action: 'settings', deviceCA: readFileSync(at('laptop.pem'), 'utf8') })).rejects.toThrow(/certificate authority/);
     await acme.companyAction({ action: 'settings', deviceCA: readFileSync(at('ca.pem'), 'utf8') });
-    const { all } = await enroll(acme, [
+    const { all, nodes } = await enroll(acme, [
       { name: 'Lena', sub: 'lena', email: 'lena@acme.example', before: (n) => (n.deviceCredentials = { cert: readFileSync(at('laptop.pem'), 'utf8'), key: readFileSync(at('laptop.key'), 'utf8') }) },
       { name: 'Kofi', sub: 'kofi', email: 'kofi@acme.example', before: (n) => (n.deviceCredentials = { cert: readFileSync(at('home.pem'), 'utf8'), key: readFileSync(at('home.key'), 'utf8') }) },
       { name: 'Ade', sub: 'ade', email: 'ade@acme.example' },
     ]);
     const members = await acme.members('Acme');
     expect(members.find((m) => m.name === 'Lena')?.attested?.device?.subject).toMatch(/ACME-LAPTOP-7/);
-    expect(members.find((m) => m.name === 'Kofi')?.attested).toBeUndefined();
-    expect(members.find((m) => m.name === 'Ade')?.attested).toBeUndefined();
-    // Each person's computer as the company saw it, and why a sign-in wasn't vouched for (stage 15).
+    // From other computers nobody gets in: the company's node hands them no key to join with, and says why.
+    expect(members.map((m) => m.name).sort()).toEqual(['Acme', 'Lena']);
+    expect(await nodes[1].signInStatus()).toMatchObject({ company: true, problem: expect.stringMatching(/another authority/) });
+    expect(await nodes[2].signInStatus()).toMatchObject({ company: true, problem: expect.stringMatching(/no company computer certificate/) });
+    // Each person's computer as the company saw it, and why a later sign-in wasn't vouched for (stage 15).
     const devices = new Map((await acme.companyDevices()).map((d) => [d.name, d]));
     expect(devices.get('Lena')).toMatchObject({ required: true, vouched: true, device: { subject: expect.stringMatching(/ACME-LAPTOP-7/), validTo: expect.any(String) } });
     expect(Date.parse(devices.get('Lena')!.device!.validTo!)).toBeGreaterThan(Date.now());
     expect(devices.get('Lena')?.problem).toBeUndefined();
-    expect(devices.get('Kofi')).toMatchObject({ vouched: false, problem: expect.stringMatching(/another authority/) });
-    expect(devices.get('Ade')).toMatchObject({ vouched: false, problem: 'no company computer certificate' });
+    const lena = nodes[0];
+    lena.deviceCredentials = { cert: readFileSync(at('home.pem'), 'utf8'), key: readFileSync(at('home.key'), 'utf8') };
+    await lena.signIn({ space: 'Acme', idToken: oidc.token({ sub: 'lena', email: 'lena@acme.example', groups: ['employees'] }) });
+    syncAll(all);
+    await acme.reconcile();
+    expect((await acme.companyDevices()).find((d) => d.name === 'Lena')?.problem).toMatch(/another authority/);
     for (const node of all) await node.close();
   });
 

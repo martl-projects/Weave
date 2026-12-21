@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WeaveNode, closeOpenStores } from '../src/index.ts';
 import { browserCommand, browserSignIn, isWebAddress, openInBrowser } from '../src/signin.ts';
+import { reach } from './helpers/asking.ts';
 import { AzureStub, OidcStub, VaultStub } from './helpers/stubs.ts';
 
 const dirs: string[] = [];
@@ -29,6 +30,7 @@ function dir(): string {
 }
 const sync = (from: WeaveNode, to: WeaveNode) => from.replica.events().forEach((e) => to.replica.ingest(e));
 const syncAll = (all: WeaveNode[]) => {
+  reach(all);
   for (let round = 0; round < 2; round++) for (const from of all) for (const to of all) if (from !== to) sync(from, to);
 };
 const settle = () => new Promise((r) => setTimeout(r, 300));
@@ -126,7 +128,7 @@ describe('signing in with a company account', { timeout: 120_000 }, () => {
     for (const node of all) await node.close();
   });
 
-  it('reaches Azure Key Vault as the person, with a token from their own sign-in, until Entra blocks them', async () => {
+  it('reaches the key service through the company’s node only, until Entra blocks the person', async () => {
     const azure = await new AzureStub(oidc).start();
     try {
       azure.createKey('acme');
@@ -137,7 +139,7 @@ describe('signing in with a company account', { timeout: 120_000 }, () => {
       await settle();
       await acme.say({ space: 'Acme', text: 'welcome' });
 
-      // An employee signs in in the browser; their node gets Key Vault tokens issued to them, from that sign-in.
+      // An employee signs in in the browser; their node asks the company's for its half of the keys.
       oidc.loginAs = { sub: 'kofi-oid', email: 'kofi@acme.example', name: 'Kofi Mensah', groups: ['employees'] };
       const kofi = await WeaveNode.enroll(await acme.enrollLink(), dir(), { open: browser });
       const all = [acme, kofi];
@@ -148,14 +150,15 @@ describe('signing in with a company account', { timeout: 120_000 }, () => {
       await acme.reconcile();
       syncAll(all);
       await kofi.reconcile();
-      expect(oidc.delegations).toBeGreaterThan(0);
-      expect(azure.log.some((l) => l.op === 'unwrapkey' && l.sub === 'kofi-oid')).toBe(true);
+      // No token for Key Vault was ever asked for, and Key Vault never saw the employee.
+      expect(oidc.delegations).toBe(0);
+      expect(azure.log.some((l) => l.op === 'unwrapkey')).toBe(true);
+      expect(azure.log.some((l) => l.sub === 'kofi-oid')).toBe(false);
       expect((await kofi.messages('Acme')).map((m) => m.text)).toContain('welcome');
 
-      // Blocked in Entra: no more tokens for Key Vault, so once the key's time and the offline allowance (8 hours) are up, nothing opens.
+      // Blocked in Entra: no current sign-in to show the company's node, so once the key's time and the offline allowance (8 hours) are up, nothing opens.
       oidc.disabled.add('kofi-oid');
-      azure.disable('kofi-oid');
-      kofi.clock = () => Date.now() + 9 * 3_600_000;
+      kofi.clock = acme.clock = () => Date.now() + 9 * 3_600_000;
       await kofi.reconcile();
       expect((await kofi.messages('Acme')).map((m) => m.text)).not.toContain('welcome');
       expect((await kofi.spaces('group'))[0].managed?.problem).toMatch(/sign in again|refused/);

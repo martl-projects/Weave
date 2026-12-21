@@ -1,6 +1,6 @@
 import { hmac } from '@noble/hashes/hmac.js';
 import { sha256 } from '@noble/hashes/sha2.js';
-import { b64u, canonicalIdV2, timed, compact, expand, holdMessage, idMessage, isDid, isWireItemV2, openRanges, publicKeyFromDid, reconcileStep, reconKey, utf8, verify, verifyEventV2, type Did, type ReconItem, type ReconRange, type Replica, type WeaveEvent, type WireItemV2 } from '@weave/core';
+import { b64u, canonicalIdV2, timed, compact, expand, holdMessage, idMessage, isDid, isWireItemV2, openRanges, publicKeyFromDid, reconcileStep, reconKey, utf8, verify, verifyEventV2, type Did, type Json, type ReconItem, type ReconRange, type Replica, type WeaveEvent, type WireItemV2 } from '@weave/core';
 import type { BlobSource } from './session.ts';
 import { FWANT_MAX, type FilePeer, type FileSource } from './files.ts';
 
@@ -47,6 +47,9 @@ import { FWANT_MAX, type FilePeer, type FileSource } from './files.ts';
  *   box and gets nothing else of the space.
  * - `heads` / `events`: v1 logs, whole, as v0.3 sends them; only of keys that
  *   never wrote v2 (frozen history) and root keys (the identity foundation).
+ * - `ask {id, q}` → `answer {id, a | error}`: a question to the node at the other end, answered on this connection and
+ *   kept nowhere (a company's node handing out its half of a key: keydesk.ts). Only to a peer that says
+ *   `features: ['asks']`, and heard only from one let in; who asks is who it proved to be (`id`).
  * - `want` / `blob`: blobs by hash, as before.
  * - `fwant` / `fout` / `fchunk` / `fnone`: large files in chunks (files.ts), between peers that both say
  *   `features: ['files']`. Chunks go on a lane of their own: one at a time, after what sync has to say, and only
@@ -95,6 +98,8 @@ export type Message2 =
   | { t: 'kept'; id: string; items: Array<{ tag: string; data: string }> }
   | { t: 'drop'; id: string }
   | { t: 'open'; spaces: string[] }
+  | { t: 'ask'; id: number; q: Json }
+  | { t: 'answer'; id: number; a?: Json; error?: string }
   | { t: 'want'; hashes: string[] }
   | { t: 'blob'; hash: string; data: string }
   | { t: 'fwant'; root: string; outboard?: boolean; chunks: number[] }
@@ -182,7 +187,12 @@ export interface SpaceAccess {
    * this node tells): undefined for anyone who shows its key.
    */
   deliverTo?(space: string): Did[] | undefined;
+  /** Answer a peer's question (`ask`), by who it proved to be; an error's message goes back to it. */
+  answer?(q: Json, peer: PeerIdentity | undefined): Promise<Json>;
 }
+
+/** How many questions of one peer are answered at a time; more are turned away. */
+const MAX_ANSWERING = 32;
 
 /** How many control events one connection takes from a peer behind in a space: a join or two, never a flood. */
 const MAX_FROM_BEHIND = 16;
@@ -303,6 +313,11 @@ export class PeerSession2 implements FilePeer {
   readonly neg: boolean;
   /** Set false to say nothing of `proofs` (as nodes before it do): for tests of what such a peer gets. */
   readonly proofs: boolean;
+  /** The peer answers questions (`asks` in its hello), those we wait for an answer to, and how many of its we answer now. */
+  #peerAsks = false;
+  #asked = new Map<number, { resolve(a: Json): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>();
+  #askId = 0;
+  #answering = 0;
   /** The peer takes v1 events one at a time, each in its place (`alone` in its hello). */
   #peerAlone = false;
   /** We do (where the store keeps them apart from the logs). Set false to say nothing of it, as nodes before it do. */
@@ -438,6 +453,39 @@ export class PeerSession2 implements FilePeer {
     return { key, ...(b && isDid(b.key) && typeof b.sig === 'string' && b.sig.length <= 200 ? { by: { key: b.key, sig: b.sig } } : {}) };
   }
 
+  /** Does the node at the other end answer questions? */
+  get answers(): boolean {
+    return this.#peerAsks && this.#admitted && !this.#closed;
+  }
+
+  /** Ask the node at the other end; its answer, or an error: what it said, that it took too long, or that it is gone. */
+  ask(q: Json, ms = 20_000): Promise<Json> {
+    if (!this.answers) return Promise.reject(new Error('it answers no questions'));
+    const id = ++this.#askId;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.#asked.delete(id);
+        reject(new Error('it took too long to answer'));
+      }, ms);
+      (timer as { unref?(): void }).unref?.();
+      this.#asked.set(id, { resolve, reject, timer });
+      this.#send({ t: 'ask', id, q });
+    });
+  }
+
+  async #answer(id: number, q: Json): Promise<void> {
+    if (!this.#access.answer) return;
+    if (this.#answering >= MAX_ANSWERING) return this.#send({ t: 'answer', id, error: 'too many questions at once' });
+    this.#answering++;
+    try {
+      this.#send({ t: 'answer', id, a: await this.#access.answer(q, this.#peerId) });
+    } catch (error) {
+      this.#send({ t: 'answer', id, error: (error as Error).message });
+    } finally {
+      this.#answering--;
+    }
+  }
+
   /** The protocol the peer speaks, once its first message said: 1 for v0.3, else its hello's `v`. */
   get peerVersion(): number | null {
     return this.#peerVersion;
@@ -463,7 +511,7 @@ export class PeerSession2 implements FilePeer {
     if (this.#peerVersion !== null && !this.#speaks()) return;
     const tags = this.#access.spaces().flatMap((held) => held.keys.map((key) => this.#tag(held, key, this.#role)));
     const id = this.#ourId();
-    const features = [...(this.neg ? ['neg'] : []), ...(this.files ? ['files'] : []), ...(this.proofs ? ['proofs'] : []), ...(this.alone ? ['alone'] : [])];
+    const features = [...(this.neg ? ['neg'] : []), ...(this.files ? ['files'] : []), ...(this.proofs ? ['proofs'] : []), ...(this.alone ? ['alone'] : []), ...(this.#access.answer ? ['asks'] : [])];
     this.#send({ t: 'hello', v: WIRE_VERSION, tags, ...(features.length ? { features } : {}), ...(id ? { id } : {}) });
     // Spaces new here may be ones the peer already said it holds.
     if (this.#peerTags) this.#hello(this.#peerTags);
@@ -605,6 +653,11 @@ export class PeerSession2 implements FilePeer {
     if (this.#filesAreIn) this.files?.peerOut(this);
     if (this.#keepSoon) clearTimeout(this.#keepSoon);
     if (this.#recheckSoon) clearTimeout(this.#recheckSoon);
+    for (const { reject, timer } of this.#asked.values()) {
+      clearTimeout(timer);
+      reject(new Error('the connection closed before an answer'));
+    }
+    this.#asked.clear();
     this.#unsubscribe();
     this.stream.destroy();
   }
@@ -660,6 +713,7 @@ export class PeerSession2 implements FilePeer {
           this.#peerFiles = !!this.files && Array.isArray(message.features) && message.features.includes('files');
           this.#peerProofs = Array.isArray(message.features) && message.features.includes('proofs');
           this.#peerAlone = Array.isArray(message.features) && message.features.includes('alone');
+          this.#peerAsks = Array.isArray(message.features) && message.features.includes('asks');
           this.#filesIn();
           this.#peerId = this.#theirId(message.id);
           this.#hello(message.tags, v === WIRE_VERSION);
@@ -858,6 +912,18 @@ export class PeerSession2 implements FilePeer {
           }
         }
         break;
+      case 'ask':
+        if (v2 && Number.isSafeInteger(message.id)) void this.#answer(message.id, message.q ?? null);
+        break;
+      case 'answer': {
+        const waiting = this.#asked.get(message.id);
+        if (!v2 || !waiting) break;
+        this.#asked.delete(message.id);
+        clearTimeout(waiting.timer);
+        if (typeof message.error === 'string') waiting.reject(new Error(message.error.slice(0, 500)));
+        else waiting.resolve(message.a ?? null);
+        break;
+      }
       case 'want':
         if (serves && Array.isArray(message.hashes) && this.blobs) {
           for (const hash of message.hashes.slice(0, 256)) {

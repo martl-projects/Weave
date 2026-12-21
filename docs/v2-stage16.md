@@ -1,5 +1,7 @@
 # v2 stage 16: AWS KMS and Google Cloud KMS
 
+> Since 21.12.2026 only the company's server signs in to the key service; employees' nodes ask it (docs/v2-stage6.md, "Through the company's node"). What this page says about employees signing in there themselves is history.
+
 A company's half of every key can now be held by AWS KMS or Google Cloud KMS, next to HashiCorp Vault and Azure Key Vault. It works the same way as with the others:
 
 - **Each wrap is bound** to its project or group and its key epoch:

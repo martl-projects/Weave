@@ -1885,6 +1885,26 @@ export class WeaveNode implements Backend {
     this.announceKem();
   }
 
+  /** Ask one of a person's nodes something, on a connection there is now (PeerSession2.ask); tests put their own in. */
+  askNode: (person: Did, q: Json) => Promise<Json> = async (person, q) => {
+    const name = this.nameOf(person) ?? 'its owner';
+    let problem = new Error(`${name}'s node can't be reached now: it hands out the keys`);
+    for (const session of this.#swarm?.sessions ?? []) {
+      if (!session.answers || !session.peerId || session.peerId.by || this.#kernel.peerPerson(session.peerId) !== person) continue;
+      try {
+        return await session.ask(q);
+      } catch (error) {
+        problem = error as Error;
+      }
+    }
+    throw problem;
+  };
+
+  /** Answer another node's question, by who it proved to be (tests; connections go through sessionAccess). */
+  answerNode(q: Json, peer: { key: Did }): Promise<Json> {
+    return this.#managed.answer(q, peer);
+  }
+
   /**
    * Say the ML-KEM key of each of our encryption keys, once (docs/post-quantum.md): from then on others seal to us
    * hybrid, X25519 and ML-KEM-768 together. A node that says so opens such boxes; one from before never says it, and
@@ -4295,7 +4315,34 @@ export class WeaveNode implements Backend {
         n.#kernel.invalidateDecoded();
       },
       // Lazily: the key service is built before company accounts are.
-      delegated: (scope) => n.#companies.delegated(scope),
+      asking: {
+        ask: (person, q) => n.askNode(person, q),
+        encryptionKeyOf: (person) => n.#encryptionKeyOf(person),
+        signIn: (company) => n.#companies.signInFor(company),
+        nameOf: (person) => n.nameOf(person),
+      },
+      desk: {
+        personOf: (peer) => n.#kernel.peerPerson(peer),
+        isAgent: (key) => n.replica.authority.grant(key)?.role === 'agent',
+        orgOf: (person) => n.replica.authority.keys(person).org,
+        frozen: (person) => !!n.replica.authority.frozen(person),
+        vouchedUntil: (id, person) => {
+          const space = n.#spaces.get(id);
+          const attestor = space && n.#managed.managedRaw(space).setting?.attestor;
+          return attestor ? Date.parse(n.#companies.attestations(space, attestor).get(person)?.until ?? '') || 0 : 0;
+        },
+        checkSignIn: (id, person, signIn) => n.#companies.signInHolds(id, person, signIn),
+        deactivated: (id, person) => n.#companies.deactivated(id, person),
+        enter: (id, person, invite, proof) => n.#companies.letIn(id, person, invite, proof),
+        openBox: (box) =>
+          n.#tryOpen((me) => {
+            try {
+              return openBox(me.keys.secretKey, me.keys.publicKey, box as Box);
+            } catch {
+              return undefined;
+            }
+          }),
+      },
       // Lazily: retention is built after this module.
       held: (state) => n.#retention.held(state),
       rotateKey: n.#kernel.rotateKey.bind(n.#kernel),
@@ -4305,7 +4352,6 @@ export class WeaveNode implements Backend {
       get spaces() {
         return n.#spaces;
       },
-      ssoToken: () => n.#companies.ssoToken(),
       state: n.#kernel.state.bind(n.#kernel),
     };
   }

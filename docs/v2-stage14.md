@@ -1,5 +1,7 @@
 # v2 stage 14: the company server, done properly
 
+> Since 21.12.2026 only the company's server signs in to the key service; employees' nodes ask it (docs/v2-stage6.md, "Through the company's node"). What this page says about employees signing in there themselves is history.
+
 What the stock-take of the business features found missing:
 
 1. **Azure Key Vault** acted for employees with the server's identity.

@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WeaveNode } from '../../packages/node/src/index.ts';
 import { OidcStub, VaultStub } from '../../packages/node/test/helpers/stubs.ts';
+import { reach } from '../../packages/node/test/helpers/asking.ts';
 
 const oidc = await new OidcStub().start();
 const vault = await new VaultStub(oidc).start();
@@ -20,7 +21,7 @@ const sync = (all: WeaveNode[]) => {
 
 const acme = WeaveNode.init('Acme Robotics', dir());
 acme.kmsCredentials = { token: vault.rootToken };
-await acme.createCompany({ name: 'Acme Robotics', provider: { kind: 'vault', address: vault.address, key: 'acme', jwt: { role: 'employees' } }, issuer: oidc.issuer, audience: 'weave', admins: 'weave-admins' });
+await acme.createCompany({ name: 'Acme Robotics', provider: { kind: 'vault', address: vault.address, key: 'acme' }, issuer: oidc.issuer, audience: 'weave', admins: 'weave-admins' });
 await settle();
 for (const [kind, name] of [['project', 'Roadmap'], ['project', 'Firmware'], ['group', 'Engineering'], ['group', 'Leadership']] as const) await acme.companyAction({ action: 'space', kind, name });
 await settle();
@@ -43,6 +44,7 @@ const people = [
 const nodes: WeaveNode[] = [];
 for (const p of people) nodes.push(await WeaveNode.enroll(link, dir(), { idToken: ({ nonce }) => oidc.token({ nonce, sub: p.sub, email: `${p.sub}@acme.example`, groups: p.groups }), name: p.name }));
 const all = [acme, ...nodes];
+reach(all);
 sync(all);
 for (const n of nodes) await n.reconcile();
 await settle();

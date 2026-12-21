@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { KIND_KMS, sealFor } from '@weave/core';
 import { WeaveNode, closeOpenStores, loadSpaces, signInNonce } from '../src/index.ts';
+import { reach } from './helpers/asking.ts';
 import { AzureStub, OidcStub, VaultStub } from './helpers/stubs.ts';
 
 const dirs: string[] = [];
@@ -30,14 +31,13 @@ const sync = (from: WeaveNode, to: WeaveNode) => from.replica.events().forEach((
 const minute = 60_000;
 const texts = async (node: WeaveNode) => (await node.feed({ space: 'Acme', kinds: ['weave.msg'] })).map((i) => (i.body as { text: string }).text).sort();
 
-/** A company project: Martin owns it with an operator token; Lena and Kofi sign in with their company accounts. */
+/** A company project: Martin owns it, and only his node signs in to the key service; Lena's and Kofi's ask it. */
 async function company(key: string, graceHours: number) {
   vault.createKey(key);
   const [martin, lena, kofi] = [person('Martin'), person('Lena'), person('Kofi')];
   martin.kmsCredentials = { token: vault.rootToken };
-  lena.kmsCredentials = { idToken: () => oidc.token({ sub: `lena-${key}`, groups: ['employees'] }) };
-  kofi.kmsCredentials = { idToken: () => oidc.token({ sub: `kofi-${key}`, groups: ['employees'] }) };
   const all = [martin, lena, kofi];
+  reach(all);
   const syncAll = () => {
     for (let round = 0; round < 2; round++) for (const from of all) for (const to of all) if (from !== to) sync(from, to);
   };
@@ -62,12 +62,15 @@ describe('managed spaces', { timeout: 120_000 }, () => {
     expect((await martin.spaces('project'))[0].managed).toMatchObject({ unlocked: true, ttlMinutes: 15, graceHours: 0 });
     for (const node of all) expect(await texts(node)).toEqual(['before it was managed', 'the plan']);
 
-    // Kofi leaves the company: Vault refuses him; once his unlocked key's 15 minutes are up, he reads nothing managed.
-    vault.disable('kofi-acme');
+    // Kofi leaves the company: its node has no more keys for him; once his unlocked key's 15 minutes are up, he reads nothing managed.
+    await martin.removeMember('Acme', 'Kofi');
+    await new Promise((r) => setTimeout(r, 300));
+    syncAll();
     kofi.clock = () => Date.now() + 20 * minute;
     await kofi.reconcile();
     expect(await texts(kofi)).toEqual(['before it was managed']);
-    expect((await kofi.spaces('project'))[0].managed?.problem).toMatch(/refused/);
+    expect((await kofi.spaces('project'))[0].managed?.problem).toMatch(/no keys for you/);
+    await lena.reconcile();
     expect(await texts(lena)).toEqual(['before it was managed', 'the plan']);
 
     // The owner destroys the company key: every copy of what it covered is unreadable, Martin's too.
@@ -83,8 +86,8 @@ describe('managed spaces', { timeout: 120_000 }, () => {
   it('keeps working offline within the grace, and not after', async () => {
     const { lena, all } = await company('acme-grace', 8);
     expect(await texts(lena)).toEqual(['before it was managed', 'the plan']);
-    // Vault out of reach (wrong address), 20 minutes on: the memory TTL is over, the grace on disk isn't.
-    lena.kmsCredentials = { token: 'nothing' };
+    // The company's node out of reach, 20 minutes on: the memory TTL is over, the grace on disk isn't.
+    reach([lena]);
     lena.clock = () => Date.now() + 20 * minute;
     await lena.reconcile();
     expect(await texts(lena)).toEqual(['before it was managed', 'the plan']);
@@ -229,13 +232,13 @@ describe('managed spaces', { timeout: 120_000 }, () => {
     for (const node of [...all, again]) await node.close();
   });
 
-  it('works the same with Azure Key Vault: employees through Entra, offboarding at the end of the TTL', async () => {
+  it('works the same with Azure Key Vault: employees through the company’s node, offboarding at the end of the TTL', async () => {
     const azure = await new AzureStub(oidc).start();
     try {
       azure.createKey('acme');
       const [martin, lena] = [person('Martin'), person('Lena')];
       martin.kmsCredentials = { azureClientSecret: azure.secret };
-      lena.kmsCredentials = { delegated: async () => oidc.token({ sub: 'lena@acme', aud: 'https://vault.azure.net' }) };
+      reach([martin, lena]);
       await martin.createProject({ name: 'Acme' });
       await lena.joinSpace(await martin.invite('Acme'));
       sync(martin, lena);
@@ -248,7 +251,10 @@ describe('managed spaces', { timeout: 120_000 }, () => {
       sync(martin, lena);
       expect(await texts(lena)).toContain('on azure');
       expect((await martin.spaces('project'))[0].managed?.provider).toMatch(/Azure Key Vault/);
-      azure.disable('lena@acme');
+      // Key Vault only ever saw the company's node.
+      expect(new Set(azure.log.map((l) => l.sub)).size).toBe(1);
+      await martin.removeMember('Acme', 'Lena');
+      sync(martin, lena);
       lena.clock = () => Date.now() + 20 * minute;
       await lena.reconcile();
       expect(await texts(lena)).not.toContain('on azure');
@@ -281,7 +287,7 @@ describe('company halves: who publishes them, the gap before one arrives, and a 
     vault.createKey('acme-gap');
     const [martin, lena] = [person('Martin'), person('Lena')];
     martin.kmsCredentials = { token: vault.rootToken };
-    lena.kmsCredentials = { idToken: () => oidc.token({ sub: 'lena-gap', groups: ['employees'] }) };
+    reach([martin, lena]);
     await martin.createProject({ name: 'Acme' });
     await lena.joinSpace(await martin.invite('Acme'));
     sync(martin, lena);
@@ -299,7 +305,7 @@ describe('company halves: who publishes them, the gap before one arrives, and a 
   });
 
   it('a half the key service refused to wrap is kept over a restart and published then (AsPMzM8O)', async () => {
-    const { martin, lena, all, syncAll } = await company('acme-lost', 0);
+    const { martin, lena, kofi, all, syncAll } = await company('acme-lost', 0);
     martin.kmsCredentials = { token: 'expired' };
     await martin.removeMember('Acme', 'Kofi');
     await martin.say({ space: 'Acme', text: 'written after the rotation' });
@@ -309,6 +315,7 @@ describe('company halves: who publishes them, the gap before one arrives, and a 
     await martin.close();
     const again = WeaveNode.open(dir);
     again.kmsCredentials = { token: vault.rootToken };
+    reach([again, lena, kofi]);
     await again.reconcile();
     expect((await again.spaces('project'))[0].managed?.problem).toBeUndefined();
     expect(await texts(again)).toContain('written after the rotation');
