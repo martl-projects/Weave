@@ -2,6 +2,20 @@
 
 Every release of Weave, newest first. Versions follow semantic versioning; while it is 0.x, any minor release may change the protocol.
 
+## v0.43.1 · 2026-12-21
+
+A security release for companies that use Weave with a company sign-in (SSO) and a key service. Everyone else can update as usual: nothing changes for them.
+
+**What was wrong:** a member's Weave signed in to a space's key service itself, with the person's company sign-in, and didn't check whose space it was. Whoever made a space could name an address of their own there, and a member's Weave sent it a sign-in token of that person (with Azure, an access token for Key Vault). A company server that had joined a space someone else made could send its own credentials there the same way, such as its Vault token.
+
+**What to do:** update Weave Server first, then the computers. Members on this version ask the company's server for keys; an older server doesn't answer, and they work on only within the offline allowance (8 hours as a rule). Once everyone has updated, take the employees' own access to the key service away: only the server needs it. If your server was ever in a space someone outside the company made, replace its credentials for the key service. How: docs/weave-server.md and docs/v2-stage6.md, "Through the company's node".
+
+- Only the company's node signs in to its key service: members' nodes ask it, and no sign-in goes to a key service any more
+- A server's credentials go only to the key service of spaces it made itself, only over https (or to this computer), and never on to where that redirects
+- New company accounts get into the company's group over a real network again, by asking the company's node
+- A company account that was frozen or removed deletes its sign-in from its computer
+- `weave sso <space> -` reads the token from its input, so that it stays out of the shell's history
+
 ## v0.43.0 · 2026-12-13
 
 - A large file in a chat is saved by its own address, not asked of the blob store
