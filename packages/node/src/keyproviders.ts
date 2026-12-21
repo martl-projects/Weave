@@ -2,6 +2,7 @@ import { createHash, createHmac, createSign, hkdfSync, randomBytes, timingSafeEq
 import { readFileSync } from 'node:fs';
 import { b64u, open, seal, type Sealed } from '@weave/core';
 import type { Home } from './home.ts';
+import { isWebAddress } from './signin.ts';
 import { vaultOf } from './vault.ts';
 
 /**
@@ -9,7 +10,10 @@ import { vaultOf } from './vault.ts';
  * an answer (a kept-alive connection the service just closed): nothing was
  * done then, so asking again is safe.
  */
-async function send(url: string, init: RequestInit): Promise<Response> {
+async function send(address: string, asked: RequestInit): Promise<Response> {
+  // What signs in there goes along: only to an https address (or this computer), and never on to where it redirects.
+  if (!isWebAddress(address)) throw new Error('a key service must be an https address');
+  const [url, init] = [address, { ...asked, redirect: 'error' as const }];
   try {
     return await fetch(url, init);
   } catch (error) {

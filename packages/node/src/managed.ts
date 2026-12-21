@@ -56,19 +56,23 @@ export class ManagedKeys {
   #unlocking = new Map<string, Promise<number>>();
   managedProblems = new Map<string, string>();
 
+  /**
+   * A space's key service. Whoever made the space names its address, so what signs in there goes only where it belongs:
+   * this node's own credentials (from its environment) to a space it made itself, the person's company sign-in to a
+   * space of their company. Anyone else's space gets neither: its maker could have named a server of their own.
+   */
   provider(setting: ManagedSetting): KeyProvider {
-    // A company's node signs in to its key service with a Vault token or an Azure app's secret (or token), from its environment;
-    // people sign in with their company account.
-    const env = process.env;
-    return providerFor(
-      setting.provider as unknown as ProviderSpec,
-      this.node.home,
-      this.kmsCredentials ?? {
-        ...envCredentials(env),
-        idToken: () => this.core.ssoToken(),
-        delegated: (scope) => this.core.delegated(scope),
-      },
-    );
+    const me = this.node.identity.author;
+    const credentials: VaultCredentials | undefined =
+      this.kmsCredentials ??
+      (setting.by === me
+        ? { ...envCredentials(process.env), idToken: () => this.core.ssoToken(), delegated: (scope) => this.core.delegated(scope) }
+        : setting.by === this.node.replica.authority.keys(me).org
+          ? { idToken: () => this.core.ssoToken(), delegated: (scope) => this.core.delegated(scope) }
+          : undefined);
+    const spec = setting.provider as unknown as ProviderSpec;
+    if (!credentials && spec.kind !== 'local') throw new Error("this space's key service isn't your company's: your sign-in isn't sent there");
+    return providerFor(spec, this.node.home, credentials ?? {});
   }
   /** Per space, its managed setting and halves: built once, kept up to date as events come, dropped when its keys change. */
   rawCache = new Map<string, ManagedRaw>();
