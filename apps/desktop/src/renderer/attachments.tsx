@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { parseFileRef, type Attachment } from '@weave/core';
+import { fileLine as inWords, parseFileRef, type Attachment } from '@weave/core';
 import { bridge } from './bridge.ts';
 import { api, blobUrl, shrinkImage } from './lib.ts';
 import { Icon } from './icons.tsx';
@@ -332,4 +332,4 @@ export function AttachedChip({ file, uploading, progress, onRemove }: { file: Fi
 }
 
 /** What a message without text is about, for previews: its file. */
-export const fileLine = (file?: Attachment) => (file ? `📎 ${file.name}` : '');
+export const fileLine = (file?: Attachment) => (file ? inWords(file) : '');

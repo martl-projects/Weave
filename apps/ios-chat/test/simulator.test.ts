@@ -1,11 +1,13 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer as createHttpServer, type Server as HttpServer } from 'node:http';
 import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import createTestnet from 'hyperdht/testnet.js';
 import { PlanStore, StorageNode, storageServer, WeaveNode, type StorageNetwork } from '@weave/node';
+import { voiceSeconds } from '@weave/core';
 import { buildComponent } from '../../../packages/node/test/helpers/components.ts';
 import { folderWith, releaseFolder } from '../../../packages/node/test/helpers/release.ts';
 import { simulator } from './simulators.ts';
@@ -87,6 +89,14 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
     const jonas = WeaveNode.init('Jonas', jonasDir);
     if (testnet) for (const node of [pc, kati, jonas]) node.config = { ...node.config, bootstrap: testnet.bootstrap };
     let answering: ReturnType<typeof setInterval> | undefined;
+    let speaking: ReturnType<typeof setInterval> | undefined;
+    let filming: ReturnType<typeof setInterval> | undefined;
+    let visiting: ReturnType<typeof setInterval> | undefined;
+    let page: HttpServer | undefined;
+    /** What the phone said on the computer's website, while it was on it. */
+    let saidThere = false;
+    /** The phone's video as the computer got it: its name, and its bytes. */
+    let filmed: { name: string; bytes: Buffer } | undefined;
     try {
       await pc.createGroup('Familie');
       await pc.say({ space: 'Familie', text: 'Hallo vom Computer' });
@@ -115,7 +125,23 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       const bloom = await kati.submit({ space: 'Balkon', title: 'Was blüht im Winter?', text: 'Vorschläge bitte.' });
       const led = await kati.createOnboardLink({ target: { kind: 'post', space: 'Balkon', post: bloom.id }, page: url, welcome: 'Schön, dass du mitmachst' });
       await pc.say({ space: 'Lesezeichen', text: `Und das: ${led.link}` });
+      // The project's work: an issue to take and move on, a proposal to vote on.
+      await pc.setBoard({ project: 'Spiele', name: 'aufgaben', title: 'Aufgaben', type: 'issues' });
+      const issue = await pc.openIssue({ project: 'Spiele', board: 'aufgaben', title: 'Würfel fehlen', text: 'Zwei von sechs sind weg.' });
+      await pc.setBoard({ project: 'Spiele', name: 'entscheidungen', title: 'Entscheidungen', type: 'proposals' });
+      const proposal = await pc.propose({ project: 'Spiele', board: 'entscheidungen', title: 'Spieleabend am Freitag', text: 'Jede Woche, bei wem gerade Platz ist?', hours: 24 });
       await pc.goOnline();
+      // And a website the computer serves from itself: a page of the check's.
+      page = createHttpServer((_request, response) => {
+        response.setHeader('content-type', 'text/html; charset=utf-8');
+        response.end('<!doctype html><meta name="viewport" content="width=device-width"><body style="font: 20px system-ui; padding: 24px"><h1>Hallo vom Computer</h1><p>Der Spielplatz.</p>');
+      });
+      await new Promise<void>((resolve) => page!.listen(0, '127.0.0.1', resolve));
+      await pc.addService({ builtin: 'website', spaces: ['Spiele'] });
+      const playground = await pc.openWebsite({ project: 'Spiele', name: 'Spielplatz', port: (page.address() as AddressInfo).port });
+      visiting = setInterval(() => {
+        void Promise.resolve(pc.websiteChat(playground.id)).then((lines) => (saidThere ||= lines.some((line) => line.text === 'Bin da'))).catch(() => {});
+      }, 500);
       // Jonas comes with a link that asks first: the phone lets him in.
       const asks = await pc.createOnboardLink({ target: { kind: 'space', space: 'Lesezeichen' }, page: url, ask: true });
       await jonas.goOnline();
@@ -148,6 +174,43 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
         });
       }, 300);
 
+      // The phone's first voice message comes back as the computer's own.
+      let spoke = false;
+      speaking = setInterval(() => {
+        if (spoke) return;
+        void Promise.resolve(pc.messages('Familie')).then(async (messages) => {
+          const heard = messages.find((m) => m.file && voiceSeconds(m.file) !== undefined);
+          if (spoke || !heard?.file) return;
+          spoke = true;
+          const { data } = await pc.blob(heard.file.ref);
+          writeFileSync(join(shots, 'voice.m4a'), Buffer.from(data, 'base64'));
+          await pc.say({ space: 'Familie', text: '', file: await pc.putFile({ data, name: heard.file.name, type: heard.file.type }) });
+        }).catch(() => (spoke = false));
+      }, 300);
+
+      // The phone's video comes back as the computer's own too: fetched whole from the phone, a piece at a time.
+      // The video the phone sends is the check's (the photos are another program's): a few seconds of a test picture.
+      const clip = join(tmpdir(), 'weave-chat-clip.mp4');
+      copyFileSync(join(app, 'test', 'clip.mp4'), clip);
+      let filmedOnce = false;
+      filming = setInterval(() => {
+        if (filmedOnce) return;
+        void Promise.resolve(pc.messages('Familie')).then(async (messages) => {
+          const seen = messages.find((m) => m.file?.type.startsWith('video/'));
+          if (filmedOnce || !seen?.file) return;
+          filmedOnce = true;
+          const { ref, size, name, type } = seen.file;
+          const parts: Buffer[] = [];
+          for (let at = 0; at < size; at += 1024 * 1024) parts.push(Buffer.from((await pc.fileRange({ ref, size, from: at, to: Math.min(size, at + 1024 * 1024) - 1 })).data, 'base64'));
+          const bytes = Buffer.concat(parts);
+          writeFileSync(join(shots, 'video.mp4'), bytes);
+          const again = await pc.fileBegin({ size, type });
+          for (let at = 0; at < size; at += 512 * 1024) await pc.fileAppend({ id: again.id, data: bytes.subarray(at, Math.min(size, at + 512 * 1024)).toString('base64') });
+          await pc.say({ space: 'Familie', text: '', file: await pc.fileEnd({ id: again.id, name }) });
+          filmed = { name, bytes };
+        }).catch(() => (filmedOnce = false));
+      }, 300);
+
       const device = simulator();
       execFileSync('xcodegen', [], { cwd: app, stdio: 'ignore' });
       // WEAVE_IOS_LOOK=dark | light: how the simulator shows itself, for the pictures.
@@ -160,7 +223,7 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       }
       const bootstrap = (testnet?.bootstrap ?? []).map((b: { host: string; port: number }) => `${b.host}:${b.port}`).join(',');
       // xcodebuild hands what starts with TEST_RUNNER_ to the test, without that.
-      const env = { ...process.env, TEST_RUNNER_WEAVE_LINK: linked.link, TEST_RUNNER_WEAVE_BOOTSTRAP: bootstrap, TEST_RUNNER_WEAVE_SHOTS: shots, TEST_RUNNER_WEAVE_LINK_PAGE: url, TEST_RUNNER_WEAVE_VIEWS: views ? '1' : '0' };
+      const env = { ...process.env, TEST_RUNNER_WEAVE_LINK: linked.link, TEST_RUNNER_WEAVE_BOOTSTRAP: bootstrap, TEST_RUNNER_WEAVE_SHOTS: shots, TEST_RUNNER_WEAVE_LINK_PAGE: url, TEST_RUNNER_WEAVE_VIEWS: views ? '1' : '0', TEST_RUNNER_WEAVE_CLIP: clip };
       const build = spawn('xcodebuild', ['test', '-project', 'WeaveChat.xcodeproj', '-scheme', 'WeaveChat', '-only-testing:WeaveChatUITests/ChatUITests', '-destination', `platform=iOS Simulator,id=${device}`, '-derivedDataPath', join(app, 'build-sim'), 'CODE_SIGNING_ALLOWED=NO'], { cwd: app, env });
       let out = '';
       build.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
@@ -170,6 +233,32 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       const said = out.split('\n').filter((line) => /error:|failed|XCTAssert|passed|\*\* TEST/i.test(line)).slice(-40).join('\n');
       console.log(`pictures of the screens: ${shots}\n${said}`);
       expect(code, said).toBe(0);
+      // The phone's video is a video file every player takes, smaller than what it was made from is long, with its length in its name.
+      expect(filmed?.name).toMatch(/^Video \(\d+ s\)\.mp4$/);
+      expect(filmed!.bytes.length).toBeGreaterThan(10_000);
+      expect(filmed!.bytes.subarray(4, 8).toString('latin1')).toBe('ftyp');
+      // Its index stands in front, so that it plays while it comes.
+      expect(filmed!.bytes.indexOf('moov', 0, 'latin1')).toBeLessThan(filmed!.bytes.indexOf('mdat', 0, 'latin1'));
+      // What the phone did in the project is with the computer: the issue taken and moved on, a new one, the vote.
+      type Issue = { id: string; title: string; status: string; assignee?: { name?: string } };
+      let issues: Issue[] = [];
+      const moved = () => issues.some((i) => i.id === issue.id && i.status === 'done' && i.assignee?.name === 'Lena') && issues.some((i) => i.title === 'Regeln aufschreiben');
+      for (let i = 0; i < 100 && !moved(); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        issues = (await pc.issues('Spiele')) as Issue[];
+      }
+      expect(moved(), JSON.stringify(issues.map((i) => [i.title, i.status, i.assignee?.name]))).toBe(true);
+      expect((await pc.proposals('Spiele')).find((p) => p.id === proposal.id)).toMatchObject({ yes: 1, no: 0, myVote: { choice: 'yes' } });
+      // What it said on the website came while it was there.
+      expect(saidThere).toBe(true);
+      // The look rolled on the phone is the person's, and the name is theirs as before (changed there, and back).
+      let me = await pc.profile();
+      for (let i = 0; i < 100 && !(me.avatar && me.name === 'Lena'); i++) {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        me = await pc.profile();
+      }
+      expect(me.avatar).toBeDefined();
+      expect(me.name).toBe('Lena');
       // The link made on the phone lets someone new into its group, with its message.
       const made = readFileSync(join(shots, 'made-link.txt'), 'utf8').trim();
       expect(await jonas.lookAtOnboardLink(made)).toMatchObject({ title: 'Familie', welcome: 'Komm rein', spaces: [{ name: 'Familie', kind: 'group', member: false }] });
@@ -207,6 +296,11 @@ describe.skipIf(!wanted)('Weave Chat in a simulator', () => {
       if (views) expect(votes).toEqual(expect.arrayContaining(['pasta', 'pizza']));
     } finally {
       clearInterval(answering);
+      clearInterval(speaking);
+      clearInterval(filming);
+      clearInterval(visiting);
+      page?.closeAllConnections();
+      page?.close();
       await pc.close().catch(() => {});
       await kati.close().catch(() => {});
       await jonas.close().catch(() => {});

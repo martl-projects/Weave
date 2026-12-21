@@ -27,6 +27,11 @@ targets:
       properties:
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+          # A visited website is served from this phone under its own name (<site>.weave.localhost), which is this phone too.
+          NSExceptionDomains:
+            localhost:
+              NSIncludesSubdomains: true
+              NSExceptionAllowsInsecureHTTPLoads: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.weave.chat
@@ -44,6 +49,7 @@ targets:
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait
         INFOPLIST_KEY_NSCameraUsageDescription: Weave Chat uses the camera to scan the code your computer shows.
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: Weave Chat uses the microphone while you record a voice message.
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: When your phone and computer are on the same network, Weave connects to your computer directly. It doesn't look for other devices.
   # What iOS runs for each push while the app is closed: it opens the sender's notice with the push key of the address
   # it came to (Notify/NotificationService.swift), and has nothing else of the account.

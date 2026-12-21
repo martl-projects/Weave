@@ -1,4 +1,4 @@
-import { boxTo, canonicalKind, currentEpoch, KIND_ISSUE, KIND_MSG, KIND_POST, KIND_PROPOSAL, KIND_REPLY, managersOf, openBox, type Box, type Did, type Entry, type Inner, type Json, type SpaceState } from '@weave/core';
+import { boxTo, canonicalKind, currentEpoch, fileLine, KIND_ISSUE, KIND_MSG, KIND_POST, KIND_PROPOSAL, KIND_REPLY, managersOf, openBox, type Box, type Did, type Entry, type Inner, type Json, type SpaceState } from '@weave/core';
 import type { Notice } from './backend.ts';
 import type { StoredSpace } from './spacestore.ts';
 
@@ -339,12 +339,12 @@ export class PushTargets {
 
   /** The notice of something I wrote: a message, a post, an issue, a proposal or a reply; nothing else notifies. */
   #notice(space: StoredSpace, { id, kind, body }: { id: string; kind: string; body: Json }): PushNotice | undefined {
-    const b = (body && typeof body === 'object' ? body : {}) as { text?: string; title?: string; file?: { name?: string }; channel?: string; post?: string; target?: string };
+    const b = (body && typeof body === 'object' ? body : {}) as { text?: string; title?: string; file?: { name?: string; type?: string }; channel?: string; post?: string; target?: string };
     const what = canonicalKind(kind);
     const starts = what === KIND_POST || what === KIND_ISSUE || what === KIND_PROPOSAL;
     if (!starts && what !== KIND_MSG && what !== KIND_REPLY) return undefined;
     const post = starts ? id : what === KIND_REPLY ? b.target : b.post;
-    const raw = (starts ? b.title : b.text)?.trim() || (b.file?.name ? `📎 ${b.file.name}` : '');
+    const raw = (starts ? b.title : b.text)?.trim() || (b.file?.name ? fileLine({ name: b.file.name, type: b.file.type }) : '');
     const text = raw.length > MAX_TEXT ? `${raw.slice(0, MAX_TEXT - 1)}…` : raw;
     const name = this.h.nameOf(this.h.me()) ?? 'Someone';
     const where = space.kind === 'direct' ? undefined : this.h.spaceName(space);

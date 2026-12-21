@@ -1,4 +1,5 @@
 import {
+  fileLine,
   announceKem,
   KIND_KEM,
   learnKem,
@@ -102,7 +103,7 @@ import {
   boardName,
   lensNotify,
 } from '@weave/core';
-import { WeaveError, kindNames, timed, type AppAsset } from '@weave/core';
+import { WeaveError, kindNames, parseBlobRef, timed, type AppAsset } from '@weave/core';
 import { shippedPacks, SHIPPED_DIR } from './shipped.ts';
 import { SwarmNode, type SpaceAccess } from '@weave/net';
 import { Holder } from './holder.ts';
@@ -1149,6 +1150,10 @@ export class WeaveNode implements Backend {
     if (loadConfig(home).standby) this.#companies.refuseWrites();
     this.blobs = new BlobStore(home.blobs);
     this.files = new LargeFiles(home.files);
+    // A phone is rarely there: the large files it makes go to where its places are held (holder.ts).
+    this.files.onMade = (root) => {
+      if (this.config.holdAtLinks) this.#holder.handFile(root);
+    };
     this.config = loadConfig(home);
     this.#agents = loadAgents(home);
     // Secrets read only now and then (tokens, pairings) are sealed right away, not when first needed.
@@ -2610,12 +2615,22 @@ export class WeaveNode implements Backend {
     return this.#content.setProjectPage(...args);
   }
 
-  putBlob(...args: Parameters<Content['putBlob']>): ReturnType<Content['putBlob']> {
-    return this.#content.putBlob(...args);
+  /** What a phone makes goes to where its places are held, as its large files do (holder.ts): it is rarely there itself. */
+  #handMade(ref: string): void {
+    const hash = this.config.holdAtLinks ? parseBlobRef(ref)?.hash : undefined;
+    if (hash) this.#holder.handMade(hash);
   }
 
-  putFile(...args: Parameters<Content['putFile']>): ReturnType<Content['putFile']> {
-    return this.#content.putFile(...args);
+  async putBlob(...args: Parameters<Content['putBlob']>): ReturnType<Content['putBlob']> {
+    const ref = await this.#content.putBlob(...args);
+    this.#handMade(ref);
+    return ref;
+  }
+
+  async putFile(...args: Parameters<Content['putFile']>): ReturnType<Content['putFile']> {
+    const file = await this.#content.putFile(...args);
+    this.#handMade(file.ref);
+    return file;
   }
 
   blob(...args: Parameters<Content['blob']>): ReturnType<Content['blob']> {
@@ -2638,9 +2653,20 @@ export class WeaveNode implements Backend {
     return this.#content.fileRange(...args);
   }
 
-  /** A node on a computer hands nothing on: others fetch its files from it (Weave Web's Worker answers this itself). */
-  async fileSent(_root: string): Promise<{ sent: number; chunks: number } | null> {
-    return null;
+  /**
+   * How far a large file made here got to the storage node. A node on a computer hands nothing on (null): others fetch
+   * its files from it. A phone's node (holdAtLinks) hands them to where its places are held, as Weave Web does (whose
+   * Worker answers this itself).
+   */
+  async fileSent(root: string): Promise<{ sent: number; chunks: number } | null> {
+    return this.#holder.fileSent(root);
+  }
+
+  /** Room for a large file of this size where this node's files are handed on; null where they are handed nowhere. */
+  async fileRoom(size: number): Promise<{ used: number; quota: number; fits: boolean } | null> {
+    if (!this.config.holdAtLinks || !this.#holder.info()) return null;
+    const { used, quota } = await this.#holder.usage();
+    return { used, quota, fits: used + size <= quota };
   }
 
   channels(...args: Parameters<Content['channels']>): ReturnType<Content['channels']> {
@@ -3595,7 +3621,7 @@ export class WeaveNode implements Backend {
         peer: { did: peer, name: this.nameOf(peer) },
         friend,
         quantum: this.#kernel.directQuantum(space, peer),
-        ...(last ? { last: { text: (last.text || (last.file ? `📎 ${last.file.name}` : '')).slice(0, 140), time: last.time, mine: last.author === this.identity.author } } : {}),
+        ...(last ? { last: { text: (last.text || (last.file ? fileLine(last.file) : '')).slice(0, 140), time: last.time, mine: last.author === this.identity.author } } : {}),
       });
     }
     return chats.sort((a, b) => (b.last?.time ?? '').localeCompare(a.last?.time ?? '') || (a.peer.name ?? a.peer.did).localeCompare(b.peer.name ?? b.peer.did));
@@ -3659,7 +3685,7 @@ export class WeaveNode implements Backend {
     const body = (item.body && typeof item.body === 'object' && !Array.isArray(item.body) ? item.body : {}) as Record<string, Json>;
     const text = (key: string) => (typeof body[key] === 'string' ? (body[key] as string) : '');
     // What a message says: its text, or the file it brings.
-    const said = () => text('text') || (attachmentOf(body) ? `📎 ${attachmentOf(body)!.name}` : '');
+    const said = () => text('text') || (attachmentOf(body) ? fileLine(attachmentOf(body)!) : '');
     const snippet = (value: string) => value.replace(/!\[[^\]]*\]\([^)]*\)/g, '[image]').replace(/weave:(?:invite|knock):[A-Za-z0-9_-]+/g, '[invite link]').replace(/\s+/g, ' ').trim().slice(0, 140);
     const who = item.authorName ?? this.nameOf(item.author) ?? 'Someone';
     const space = item.space;

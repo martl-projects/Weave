@@ -42,6 +42,14 @@ describe('a file in a chat message', () => {
     ]);
     // A reply to a message without text names its file.
     expect(messages[2].replyTo?.text).toBe('📎 spec.pdf');
+    // A voice message says that it is one, and how long.
+    const spoken = await bob.say({ space: 'Weave', file: await bob.putFile({ data: PDF.toString('base64'), name: 'Voice message (72 s).m4a', type: 'audio/mp4' }) });
+    expect((await bob.say({ space: 'Weave', text: 'Heard it', replyTo: spoken.id })).replyTo?.text).toBe('🎤 Voice message 1:12');
+    // And a phone's video, by its type and its name.
+    const clip = await bob.fileBegin({ size: 3, type: 'video/mp4' });
+    await bob.fileAppend({ id: clip.id, data: Buffer.from('abc').toString('base64') });
+    const filmed = await bob.say({ space: 'Weave', file: await bob.fileEnd({ id: clip.id, name: 'Video (42 s).mp4' }) });
+    expect((await bob.say({ space: 'Weave', text: 'Seen it', replyTo: filmed.id })).replyTo?.text).toBe('🎬 Video 0:42');
     // The others see the same message; the bytes come from whoever holds the blob.
     sync(bob, alice);
     expect((await alice.messages('Weave'))[0].file).toEqual(file);

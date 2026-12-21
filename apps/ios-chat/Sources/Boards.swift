@@ -158,6 +158,8 @@ final class PostPictureView: UIView {
 final class BoardsViewController: UITableViewController {
     private let space: Space
     private var boards: [Board] = []
+    /// The project's websites that are open now, under its boards.
+    private var sites: [Website] = []
     private var watching: NSObjectProtocol?
     /// Opened for itself (a project from the list), not from the place's chat: its chat is offered here.
     private let chat: Bool
@@ -207,8 +209,10 @@ final class BoardsViewController: UITableViewController {
             do {
                 let found = try await AppDelegate.node.call("boards", [self.space.id]) as? [[String: Any]] ?? []
                 self.boards = found.compactMap(Board.init)
+                // A project's websites: those that are open, the person's own served elsewhere among them.
+                if self.space.kind == "project", let all: [Website] = try? await AppDelegate.node.call("websites", [self.space.id]) { self.sites = all.filter { $0.open && !$0.mine } }
                 self.tableView.reloadData()
-                self.tableView.backgroundView = self.boards.isEmpty ? Self.empty(self.space.name) : nil
+                self.tableView.backgroundView = self.boards.isEmpty && self.sites.isEmpty ? Self.empty(self.space.name) : nil
             } catch {
                 self.tell(error.localizedDescription)
             }
@@ -275,15 +279,25 @@ final class BoardsViewController: UITableViewController {
         present(say, animated: true)
     }
 
-    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { boards.count }
+    override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+
+    override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int { section == 0 ? boards.count : sites.count }
+
+    override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? { section == 1 && !sites.isEmpty ? "Websites" : nil }
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "board", for: indexPath) as! BoardCell
-        cell.show(boards[indexPath.row])
+        if indexPath.section == 0 { cell.show(boards[indexPath.row]) } else { cell.show(sites[indexPath.row]) }
         return cell
     }
 
     override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        if indexPath.section == 1 {
+            let site = sites[indexPath.row]
+            guard site.mayJoin else { return tell("This website is for the people it was opened for: a show's ticket holders, or a tier's members.") }
+            navigationController?.pushViewController(WebsiteViewController(space: space, site: site), animated: true)
+            return
+        }
         let board = boards[indexPath.row]
         navigationController?.pushViewController(board.screen(in: space), animated: true)
     }
@@ -342,8 +356,20 @@ final class BoardCell: UITableViewCell {
         tile = next
         size(next)
         title.text = board.title
-        let holds = board.count == 1 ? "1 post" : "\(board.count) posts"
+        let one = board.type == "issues" ? "issue" : board.type == "proposals" ? "proposal" : "post"
+        let holds = board.count == 1 ? "1 \(one)" : "\(board.count) \(one)s"
         about.text = board.lens.map { "\($0) · \(holds)" } ?? holds
+    }
+
+    /// A website of the project, in the same line: its name, who serves it and who is there.
+    func show(_ site: Website) {
+        let next = IconTile(symbol: "globe", colours: [Theme.mint, Theme.coral])
+        row.insertArrangedSubview(next, at: 0)
+        tile.removeFromSuperview()
+        tile = next
+        size(next)
+        title.text = site.name
+        about.text = site.about
     }
 }
 
@@ -352,6 +378,8 @@ final class BoardViewController: UITableViewController {
     private let space: Space
     private let board: Board
     private var posts: [Post] = []
+    /// How each proposal stands, by its post: said in its line.
+    private var standing: [String: String] = [:]
     private var watching: NSObjectProtocol?
 
     init(space: Space, board: Board) {
@@ -376,7 +404,7 @@ final class BoardViewController: UITableViewController {
         tableView.separatorStyle = .none
         tableView.register(PostCell.self, forCellReuseIdentifier: "post")
         let write = UIBarButtonItem(image: UIImage(systemName: "square.and.pencil"), style: .plain, target: self, action: #selector(compose))
-        write.accessibilityLabel = "New post"
+        write.accessibilityLabel = board.type == "issues" ? "New issue" : board.type == "proposals" ? "New proposal" : "New post"
         write.tintColor = Theme.ink
         navigationItem.rightBarButtonItem = write
         LinkMaker.offer(on: self, to: LinkAim(space: space.id, board: board.name, title: board.title))
@@ -391,6 +419,9 @@ final class BoardViewController: UITableViewController {
         Task { @MainActor in
             do {
                 self.posts = try await AppDelegate.node.call("posts", [["space": self.space.id, "board": self.board.name]])
+                if self.board.type == "proposals", let all: [ProposalFacts] = try? await AppDelegate.node.call("proposals", [self.space.id]) {
+                    self.standing = Dictionary(all.map { ($0.id, $0.brief) }) { first, _ in first }
+                }
                 self.tableView.reloadData()
                 self.tableView.backgroundView = self.posts.isEmpty ? Self.empty() : nil
             } catch {
@@ -417,7 +448,7 @@ final class BoardViewController: UITableViewController {
 
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = tableView.dequeueReusableCell(withIdentifier: "post", for: indexPath) as! PostCell
-        cell.show(posts[indexPath.row])
+        cell.show(posts[indexPath.row], standing: standing[posts[indexPath.row].id])
         return cell
     }
 
@@ -428,7 +459,7 @@ final class BoardViewController: UITableViewController {
 }
 
 /// What stands under a post: who wrote it and when, how it is voted, how much is said about it.
-func postFacts(_ post: Post, body: UIFont) -> NSAttributedString {
+func postFacts(_ post: Post, body: UIFont, standing: String? = nil) -> NSAttributedString {
     let facts = NSMutableAttributedString()
     let add = { (text: String, font: UIFont, ink: UIColor) in facts.append(NSAttributedString(string: text, attributes: [.font: font, .foregroundColor: ink])) }
     let bold = Theme.font(body.pointSize, .semibold, rounded: true, like: .footnote)
@@ -436,7 +467,8 @@ func postFacts(_ post: Post, body: UIFont) -> NSAttributedString {
     add(post.by.name ?? String(post.by.did.suffix(8)), bold, Theme.name(post.by.did))
     if let agent = post.by.agent { add(" ✦ \(agent)", body, Theme.soft) }
     if let time = Times.date(post.time) { add(" · \(Times.brief(time))", body, Theme.faint) }
-    if let status = post.issue?.status { add(" · \(status)", bold, Theme.soft) }
+    if let status = post.issue?.status { add(" · \(IssueFacts.word(status))", bold, IssueFacts.colour(status)) }
+    if let standing { add(" · \(standing)", bold, Theme.soft) }
     add("   ▲ \(post.score)", bold, post.myVote > 0 ? Theme.coral : Theme.soft)
     add("   \(post.chat) \(post.chat == 1 ? "reply" : "replies")", body, Theme.soft)
     return facts
@@ -501,13 +533,13 @@ final class PostCell: UITableViewCell {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("no storyboard") }
 
-    func show(_ post: Post) {
+    func show(_ post: Post, standing: String? = nil) {
         image.isHidden = !image.show(post)
         picture.isHidden = !picture.show(post)
         title.text = post.title
         text.text = LinkText.plain(post.text).replacingOccurrences(of: "\n", with: " ")
         text.isHidden = post.text.isEmpty
-        facts.attributedText = postFacts(post, body: Theme.font(13, .regular, like: .footnote))
+        facts.attributedText = postFacts(post, body: Theme.font(13, .regular, like: .footnote), standing: standing)
     }
 }
 
@@ -524,6 +556,8 @@ final class PostHeaderView: UIView {
     private let text = LinkLabel()
     private let link = UIButton(type: .system)
     private let vote = UIButton(type: .system)
+    /// What an issue or a proposal is beyond its post, and what to do about it.
+    let work = WorkPanel()
     private var post: Post?
 
     override init(frame: CGRect) {
@@ -549,7 +583,7 @@ final class PostHeaderView: UIView {
         let head = UIStackView(arrangedSubviews: [picture, named])
         head.spacing = 12
         head.alignment = .top
-        let stack = UIStackView(arrangedSubviews: [image, head, text, link, voteRow, edge])
+        let stack = UIStackView(arrangedSubviews: [image, head, text, link, work, voteRow, edge])
         stack.axis = .vertical
         stack.spacing = 10
         stack.setCustomSpacing(16, after: image)
@@ -616,6 +650,9 @@ final class ComposeViewController: UIViewController, UITextViewDelegate, UITextF
     private let heading = UITextField()
     private let text = UITextView()
     private let hint = UILabel()
+    /// How long a proposal is open for votes.
+    private let open = UISegmentedControl(items: ["1 day", "3 days", "1 week"])
+    private static let hours = [24, 72, 168]
 
     init(space: Space, board: Board, done: @escaping () -> Void) {
         self.space = space
@@ -632,9 +669,15 @@ final class ComposeViewController: UIViewController, UITextViewDelegate, UITextF
         super.viewDidLoad()
         view.backgroundColor = Theme.ground
         navigationItem.leftBarButtonItem = UIBarButtonItem(barButtonSystemItem: .cancel, target: self, action: #selector(cancel))
-        let post = UIBarButtonItem(title: "Post", style: .done, target: self, action: #selector(send))
+        let post = UIBarButtonItem(title: board.type == "issues" ? "Open" : board.type == "proposals" ? "Propose" : "Post", style: .done, target: self, action: #selector(send))
         post.accessibilityIdentifier = "post"
         navigationItem.rightBarButtonItem = post
+        // A proposal is open for a while: how long is its maker's to say.
+        open.selectedSegmentIndex = 1
+        open.accessibilityIdentifier = "proposal-open"
+        open.isHidden = board.type != "proposals"
+        open.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(open)
         heading.placeholder = "Title"
         heading.font = Theme.font(24, .bold, rounded: true, like: .title2)
         heading.textColor = Theme.ink
@@ -648,7 +691,7 @@ final class ComposeViewController: UIViewController, UITextViewDelegate, UITextF
         text.textContainer.lineFragmentPadding = 0
         text.delegate = self
         text.accessibilityIdentifier = "text"
-        hint.text = "What is it about?"
+        hint.text = board.type == "issues" ? "What is to do?" : board.type == "proposals" ? "What should be decided, and why?" : "What is it about?"
         hint.font = text.font
         hint.textColor = Theme.faint
         hint.translatesAutoresizingMaskIntoConstraints = false
@@ -664,7 +707,10 @@ final class ComposeViewController: UIViewController, UITextViewDelegate, UITextF
             text.topAnchor.constraint(equalTo: heading.bottomAnchor, constant: 14),
             text.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
             text.trailingAnchor.constraint(equalTo: heading.trailingAnchor),
-            text.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
+            text.bottomAnchor.constraint(equalTo: open.isHidden ? view.keyboardLayoutGuide.topAnchor : open.topAnchor, constant: -12),
+            open.leadingAnchor.constraint(equalTo: heading.leadingAnchor),
+            open.trailingAnchor.constraint(equalTo: heading.trailingAnchor),
+            open.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -12),
             hint.topAnchor.constraint(equalTo: text.topAnchor),
             hint.leadingAnchor.constraint(equalTo: text.leadingAnchor),
         ])
@@ -687,7 +733,16 @@ final class ComposeViewController: UIViewController, UITextViewDelegate, UITextF
         navigationItem.rightBarButtonItem?.isEnabled = false
         Task { @MainActor in
             do {
-                try await AppDelegate.node.call("submit", [["space": self.space.id, "board": self.board.name, "title": title, "text": self.text.text.trimmingCharacters(in: .whitespacesAndNewlines)]])
+                let said = self.text.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                // An issue and a proposal are made as what they are (they are posts of their board all the same).
+                switch self.board.type {
+                case "issues":
+                    try await AppDelegate.node.call("openIssue", [["project": self.space.id, "board": self.board.name, "title": title, "text": said]])
+                case "proposals":
+                    try await AppDelegate.node.call("propose", [["project": self.space.id, "board": self.board.name, "title": title, "text": said, "hours": Self.hours[max(0, self.open.selectedSegmentIndex)]]])
+                default:
+                    try await AppDelegate.node.call("submit", [["space": self.space.id, "board": self.board.name, "title": title, "text": said]])
+                }
                 self.done()
                 self.dismiss(animated: true)
             } catch {

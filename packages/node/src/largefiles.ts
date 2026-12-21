@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { b64u, CHUNK, checkOutboard, chunkCount, chunkMatches, chunkRange, decryptChunk, encryptChunk, fileKey, formatFileRef, leafOf, MAX_FILE, merkleRoot, packLeaves, parseFileRef } from '@weave/core';
 import type { FilePeer, FileSource } from '@weave/net';
@@ -315,6 +315,27 @@ export class LargeFiles implements FileSource {
       for (const part of readdirSync(folder) as string[]) total += readFileSync(join(folder, part)).length;
     }
     return total;
+  }
+
+  /**
+   * Drop the files whose leaves came longer ago than this (a storage node holds a file for a while, not for good: its
+   * maker's device has it, and whoever fetched it). Returns the bytes that went.
+   */
+  expire(olderThanMs: number, now = Date.now()): number {
+    if (!existsSync(this.dir)) return 0;
+    let freed = 0;
+    for (const name of readdirSync(this.dir) as string[]) {
+      if (!ROOT.test(name) || this.#fetching.has(name)) continue;
+      const folder = join(this.dir, name);
+      const outboard = join(folder, 'outboard');
+      // By its leaves where it has them: they come first, once. Chunks without them are leftovers.
+      const since = statSync(existsSync(outboard) ? outboard : folder).mtimeMs;
+      if (now - since < olderThanMs) continue;
+      for (const part of readdirSync(folder) as string[]) freed += statSync(join(folder, part)).size;
+      rmSync(folder, { recursive: true, force: true });
+      this.#leavesCache.delete(name);
+    }
+    return freed;
   }
 
   /** Chunks to fetch with nobody waiting for them (reading ahead). */

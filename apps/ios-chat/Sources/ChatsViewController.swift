@@ -266,7 +266,11 @@ final class ChatsViewController: UITableViewController {
         tableView.separatorStyle = .none
         tableView.backgroundColor = Theme.ground
         let leave = UIAction(title: "Leave this phone", image: UIImage(systemName: "rectangle.portrait.and.arrow.right"), attributes: .destructive) { [weak self] _ in self?.leave() }
-        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: [UIAction(title: "My accounts elsewhere", image: UIImage(systemName: "checkmark.seal")) { [weak self] _ in self?.accounts() }, leave]))
+        let you = UIAction(title: "You and this phone", image: UIImage(systemName: "person.crop.circle")) { [weak self] _ in
+            guard let self else { return }
+            self.navigationController?.pushViewController(MeViewController(accounts: { [weak self] in self?.accounts() }, leave: { [weak self] in self?.leave() }), animated: true)
+        }
+        navigationItem.rightBarButtonItem = UIBarButtonItem(image: UIImage(systemName: "ellipsis.circle"), menu: UIMenu(children: [you, UIAction(title: "My accounts elsewhere", image: UIImage(systemName: "checkmark.seal")) { [weak self] _ in self?.accounts() }, leave]))
         navigationItem.rightBarButtonItem?.accessibilityIdentifier = "more"
         navigationItem.rightBarButtonItem?.tintColor = Theme.ink
         refreshControl = UIRefreshControl()
@@ -393,7 +397,7 @@ final class ChatsViewController: UITableViewController {
     private static func preview(_ message: Message) -> String {
         let who = (message.by.name ?? "").split(separator: " ").first.map { "\($0): " } ?? ""
         if let widget = message.widget { return who + "▣ " + widget.title }
-        if let file = message.file { return who + (message.text.isEmpty ? (file.type.hasPrefix("image/") ? "Photo" : file.name) : LinkText.plain(message.text)) }
+        if let file = message.file { return who + (message.text.isEmpty ? file.brief : LinkText.plain(message.text)) }
         return who + LinkText.plain(message.text).replacingOccurrences(of: "\n", with: " ")
     }
 

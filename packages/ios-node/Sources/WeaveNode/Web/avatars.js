@@ -12,7 +12,8 @@
  *                     it is in a scene (a pose with things around it: "hello", "coffee"): close up (a chat's
  *                     sticker), or frame 'full', all of the figure (a post's picture)
  *                 weaveAvatars.scenes(id)                                             the scenes there are
- *   to the app    {id, url} (a PNG as a data: address) | {id, scenes: [{id, label}]} | {id, error}
+ *                 weaveAvatars.roll(id)                                               a new figure, as the dice of the desktop's editor make one
+ *   to the app    {id, url} (a PNG as a data: address) | {id, scenes: [{id, label}]} | {id, figure} | {id, error}
  */
 const app = (message) => window.webkit.messageHandlers.avatars.postMessage(JSON.stringify(message));
 
@@ -52,6 +53,12 @@ window.weaveAvatars = {
   scenes(id) {
     renderer().then(
       (l) => app({ id, scenes: l.SCENES.map(({ id, label }) => ({ id, label })) }),
+      (error) => app({ id, error: String(error?.message ?? error) }),
+    );
+  },
+  roll(id) {
+    renderer().then(
+      (l) => app({ id, figure: l.Avatar.random() }),
       (error) => app({ id, error: String(error?.message ?? error) }),
     );
   },

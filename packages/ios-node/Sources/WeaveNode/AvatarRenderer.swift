@@ -118,6 +118,26 @@ public final class AvatarRenderer: NSObject, WKScriptMessageHandler, WKNavigatio
         return found
     }
 
+    /// A new figure, as the dice of the desktop's editor make one: to look at (`face(figure:)`) and to keep
+    /// (`setProfile` with it as `avatar`).
+    @MainActor
+    public func roll() async -> [String: Any]? {
+        guard ended < 3, loaded else { return nil }
+        return await withCheckedContinuation { continuation in
+            let id = next
+            next += 1
+            rolled[id] = continuation
+            view.call("weaveAvatars.roll", id)
+        }
+    }
+
+    /// The head of a figure nobody has yet.
+    @MainActor
+    public func face(figure: [String: Any]) async -> UIImage? {
+        await picture(["kind": "face", "did": "", "own": figure])
+    }
+
+    private var rolled: [Int: CheckedContinuation<[String: Any]?, Never>] = [:]
     private var known: [Scene]?
     private var asked: [Int: CheckedContinuation<[Scene], Never>] = [:]
     private var earlyScenes: [Int] = []
@@ -199,6 +219,10 @@ public final class AvatarRenderer: NSObject, WKScriptMessageHandler, WKNavigatio
                 return Scene(id: id, label: scene["label"] as? String ?? id)
             }
             continuation.resume(returning: scenes)
+            return
+        }
+        if let id = said["id"] as? Int, let continuation = rolled.removeValue(forKey: id) {
+            continuation.resume(returning: said["figure"] as? [String: Any])
             return
         }
         guard let id = said["id"] as? Int, let continuation = waiting.removeValue(forKey: id) else { return }

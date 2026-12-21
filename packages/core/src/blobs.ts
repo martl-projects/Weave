@@ -104,6 +104,28 @@ export function fileName(value: unknown): string | undefined {
   return name && name !== '.' && name !== '..' && name.length <= FILE_NAME_LIMIT ? name : undefined;
 }
 
+/**
+ * How many seconds a voice message is, if the file is one: a sound whose name says so, as Weave Chat names what it
+ * records ("Voice message (12 s).m4a"). No field of its own: a Weave that doesn't know them plays the file all the same.
+ */
+export function voiceSeconds(file: { name: string; type?: string }): number | undefined {
+  const said = (file.type ?? '').startsWith('audio/') ? /^Voice message \((\d{1,4}) s\)/.exec(file.name) : null;
+  return said ? Number(said[1]) : undefined;
+}
+
+/** A file in a line of text, where a message has no words of its own: a list, an answer, a notification. */
+export function fileLine(file: { name: string; type?: string }): string {
+  const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  const seconds = voiceSeconds(file);
+  if (seconds !== undefined) return `🎤 Voice message ${clock(seconds)}`;
+  // A video a phone made says how long it is in its name, as a voice message does ("Video (42 s).mp4").
+  if ((file.type ?? '').startsWith('video/')) {
+    const said = /^Video \((\d{1,5}) s\)/.exec(file.name);
+    return said ? `🎬 Video ${clock(Number(said[1]))}` : `🎬 ${file.name}`;
+  }
+  return `📎 ${file.name}`;
+}
+
 /** The attachment a message body carries, if it is well formed; else nothing (the message stands without it). */
 export function attachmentOf(body: unknown): Attachment | undefined {
   const file = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>).file : undefined;

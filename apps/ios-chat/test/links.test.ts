@@ -14,9 +14,11 @@ type Part = { text: string; link?: string; target?: string };
 const source = join(import.meta.dirname, '..', 'Sources', 'LinkText.swift');
 
 describe.skipIf(process.platform !== 'darwin')('the links in a message', () => {
-  const dir = mkdtempSync(join(tmpdir(), 'weave-chat-links-'));
-  const program = join(dir, 'links');
+  let dir: string;
+  let program: string;
   beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'weave-chat-links-'));
+    program = join(dir, 'links');
     const main = join(dir, 'main.swift');
     writeFileSync(main, `import Foundation
 let parts = LinkText.parts(CommandLine.arguments[1]).map { part -> [String: String] in

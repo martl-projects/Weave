@@ -92,6 +92,8 @@ const OWN_MORE = [
   'addMarks', 'removeMarks', 'addHints', 'setHints', 'removeHints', 'label', 'labels', 'mentions',
   // What is there to see of money: nothing is paid or signed from a phone yet
   'wallet', 'tickets', 'treasury', 'safeProposals', 'gumroad',
+  // A video from the phone goes to where its places are held: whether there is room for it
+  'fileRoom',
 ];
 
 export interface OwnDeps {

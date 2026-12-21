@@ -21,6 +21,10 @@ interface StoredHolder {
   account: { did: Did; publicKey: string; secretKey: string };
   /** Blobs handed to it (releases kept here, releasekeep.ts), by hash: each once. */
   handed?: string[];
+  /** Large files made here that aren't all handed to it yet, by root: they go on after a restart. */
+  files?: string[];
+  /** Pictures and small files made here that didn't go to it yet (it wasn't connected), by hash. */
+  waiting?: string[];
 }
 
 /** Blobs remembered as handed over: the oldest are forgotten past this (handed again once, if still kept). */
@@ -35,13 +39,18 @@ export interface HolderCore {
   forget(): void;
   replica(): Replica;
   blobs(): BlobSource;
-  files(): FileSource;
+  files(): FileSource & { outboard(root: string): Uint8Array | undefined; chunk(root: string, i: number): Uint8Array | undefined; held(root: string): { chunks: number; have: number[] } | undefined };
   access(): SpaceAccess;
   /** The meeting points the node is at, and whether it only looks one up. */
   topics(): string[];
   looksOnly(topic: string): boolean;
   socket(storage: string, page: string): Promise<TextSocket>;
 }
+
+/** A large file goes to the storage node a few chunks at a time, while the lane takes them. */
+const FILE_LANE = 4;
+/** After a connection broke, this many chunks are sent again: what was on its way may not have arrived. */
+const FILE_AGAIN = 16;
 
 const RETRY_MS = 3000;
 const RETRY_MAX_MS = 60_000;
@@ -135,6 +144,119 @@ export class Holder {
       writeSecretJson(this.#core.home(), this.#file, record);
     }
     return sent;
+  }
+
+  /**
+   * Hand the storage node what was made here (a phone's photo, a voice message): nobody can ask a phone in a pocket
+   * for it, and the storage node can't know what a message points to. At once while connected, else with the next
+   * connection.
+   */
+  handMade(hash: string): void {
+    const record = this.#record();
+    if (!record) return;
+    if (this.hand([{ hash, data: () => this.#core.blobs().get(hash) }])) return;
+    if (record.handed?.includes(hash) || record.waiting?.includes(hash)) return;
+    record.waiting = [...(record.waiting ?? []), hash];
+    writeSecretJson(this.#core.home(), this.#file, record);
+  }
+
+  /** What waited for a connection goes now. */
+  #handWaiting(): void {
+    const record = this.#record();
+    if (!record?.waiting?.length) return;
+    const waiting = record.waiting;
+    delete record.waiting;
+    // What is gone from here meanwhile is forgotten: `hand` skips it, and writes the record if anything went.
+    if (!this.hand(waiting.map((hash) => ({ hash, data: () => this.#core.blobs().get(hash) })))) writeSecretJson(this.#core.home(), this.#file, record);
+  }
+
+  /** How far each large file made here got: root → parts sent (the leaves first, then the chunks). */
+  #files = new Map<string, { sent: number; chunks: number }>();
+  #sendingFiles = false;
+
+  /**
+   * Hand the storage node a large file made here (a video from a phone): nobody can ask a phone in a pocket for it.
+   * The leaves go first, then the chunks; what didn't go while connected goes on with the next connection, and after a
+   * restart. On the account's quota there: over it, the storage node takes nothing (ask `usage` before).
+   */
+  handFile(root: string): void {
+    const record = this.#record();
+    const held = this.#core.files().held(root);
+    if (!record || !held) return;
+    this.#files.set(root, { sent: 0, chunks: held.chunks });
+    if (!record.files?.includes(root)) {
+      record.files = [...(record.files ?? []), root];
+      writeSecretJson(this.#core.home(), this.#file, record);
+    }
+    void this.#sendFiles();
+  }
+
+  /** How far a large file made here got to the storage node (parts of chunks + 1); null for one that was never on its way. */
+  fileSent(root: string): { sent: number; chunks: number } | null {
+    const state = this.#files.get(root);
+    return state ? { ...state } : null;
+  }
+
+  /** What the account uses of its room at the storage node. */
+  usage(): Promise<{ used: number; quota: number }> {
+    return this.ask(async (client) => {
+      const { used, quota } = await client.usage();
+      return { used, quota };
+    });
+  }
+
+  /** The files not all handed over yet, as a new connection finds them: what was on its way goes again. */
+  #filesAgain(): void {
+    const record = this.#record();
+    for (const root of record?.files ?? []) {
+      const state = this.#files.get(root);
+      const held = this.#core.files().held(root);
+      if (!held) continue;
+      this.#files.set(root, { sent: Math.max(0, (state?.sent ?? 0) - FILE_AGAIN), chunks: held.chunks });
+    }
+    void this.#sendFiles();
+  }
+
+  async #sendFiles(): Promise<void> {
+    if (this.#sendingFiles) return;
+    this.#sendingFiles = true;
+    try {
+      const files = this.#core.files();
+      for (const [root, state] of this.#files) {
+        if (state.sent > state.chunks) continue;
+        // The leaves first, each time: a chunk without them is nothing to the storage node.
+        let first = true;
+        while (state.sent < state.chunks + 1) {
+          const session = this.#session;
+          if (!session || !this.#running) return;
+          if (session.bulkWaiting >= FILE_LANE) {
+            await new Promise((resolve) => setTimeout(resolve, 20));
+            continue;
+          }
+          const packed = first || state.sent === 0 ? files.outboard(root) : undefined;
+          const chunk = state.sent > 0 ? files.chunk(root, state.sent - 1) : undefined;
+          // Gone from here (the caches were cleared): there is nothing to hand over any more.
+          if ((first || state.sent === 0) && !packed) break;
+          if (state.sent > 0 && !chunk) break;
+          if (packed) session.pushOutboard(root, packed);
+          if (chunk) session.pushChunk(root, state.sent - 1, chunk);
+          first = false;
+          state.sent++;
+        }
+        // All of it left: once the lane is empty too, it counts as handed over.
+        while (this.#session && this.#session.bulkWaiting > 0) await new Promise((resolve) => setTimeout(resolve, 20));
+        if (!this.#session) return;
+        state.sent = state.chunks + 1;
+        const record = this.#record();
+        if (record?.files?.includes(root)) {
+          record.files = record.files.filter((r) => r !== root);
+          if (!record.files.length) delete record.files;
+          writeSecretJson(this.#core.home(), this.#file, record);
+        }
+      }
+    } finally {
+      this.#sendingFiles = false;
+    }
   }
 
   /** Take an account at a storage node, with its invitation (or, where it takes anyone, "open"). One per node. */
@@ -268,6 +390,8 @@ export class Holder {
       this.#session = session;
       this.#wait = RETRY_MS;
       this.#why = undefined;
+      this.#handWaiting();
+      this.#filesAgain();
       // What changed while connecting.
       this.changed();
     } catch (error) {

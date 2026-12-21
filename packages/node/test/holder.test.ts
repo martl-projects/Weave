@@ -152,4 +152,84 @@ describe('a node with an account at a storage node', { timeout: 90_000 }, () => 
     expect(await until(async () => (await again.messages('Night')).some((m) => m.text === 'I am in'))).toBe(true);
     expect((await again.members('Night')).map((m) => m.name).sort()).toEqual(['Kati', 'Lin']);
   });
+
+  it("keeps a phone's video for the others: it is handed to the storage node, and comes from there once the phone is off", async () => {
+    const jonas = person('Jonas');
+    await jonas.createGroup('Clips');
+    PlanStore.allowIn(storageDir, jonas.identity.did);
+    await jonas.useHolder({ storage: page, invite: storage.invite() });
+    await jonas.goOnline();
+    expect(await until(() => !!jonas.holder()?.connected)).toBe(true);
+    // A computer hands its files nowhere: others fetch them from it.
+    expect(await jonas.fileRoom(1000)).toBeNull();
+    const made = await jonas.createOnboardLink({ target: { kind: 'space', space: 'Clips' }, page });
+
+    const mira = person('Mira', { holdAtLinks: true });
+    await mira.goOnline();
+    await mira.followOnboardLink(made.link);
+    expect(await until(() => !!mira.holder()?.connected)).toBe(true);
+    expect(await until(async () => (await mira.members('Clips')).length === 2)).toBe(true);
+
+    // Three chunks and a bit: bytes that tell where they stand.
+    const size = 3 * 256 * 1024 + 1234;
+    const video = new Uint8Array(size);
+    for (let i = 0; i < size; i++) video[i] = (i * 31 + (i >> 8)) & 255;
+    expect(await mira.fileRoom(size)).toMatchObject({ fits: true });
+    expect(await mira.fileRoom(4 * 1024 * 1024 * 1024)).toMatchObject({ fits: false });
+    const { id } = await mira.fileBegin({ size, type: 'video/mp4' });
+    for (let at = 0; at < size; at += 300_000) await mira.fileAppend({ id, data: Buffer.from(video.subarray(at, Math.min(size, at + 300_000))).toString('base64') });
+    const file = await mira.fileEnd({ id, name: 'clip.mp4' });
+    const root = /^wfile:([^.]+)\./.exec(file.ref)![1];
+    expect(await until(async () => {
+      const sent = await mira.fileSent(root);
+      return !!sent && sent.sent === sent.chunks + 1;
+    })).toBe(true);
+    expect(await mira.fileSent(root)).toEqual({ sent: 5, chunks: 4 });
+    await mira.say({ space: 'Clips', text: '', file });
+    expect(await until(async () => (await jonas.messages('Clips')).some((m) => m.file?.name === 'clip.mp4'))).toBe(true);
+    // The phone goes into a pocket.
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+    await mira.close();
+
+    const got = await jonas.fileRange({ ref: file.ref, size, from: 0, to: size - 1 });
+    expect(Buffer.from(got.data, 'base64').equals(Buffer.from(video))).toBe(true);
+
+    // Held for a while, not for good: after the hold time its room at the storage node is free again.
+    const used = (storage.stats() as { storage: { used: number } }).storage.used;
+    expect(storage.expireFiles(Date.now() + 60 * 60 * 1000)).toBe(0);
+    expect(storage.expireFiles(Date.now() + 3 * 24 * 60 * 60 * 1000)).toBeGreaterThan(size);
+    expect((storage.stats() as { storage: { used: number } }).storage.used).toBeLessThan(used - size + 1);
+  });
+
+  it("keeps a phone's photo for the others too, though nobody asked while the phone was on", async () => {
+    const ada = person('Ada');
+    await ada.createGroup('Album');
+    PlanStore.allowIn(storageDir, ada.identity.did);
+    await ada.useHolder({ storage: page, invite: storage.invite() });
+    await ada.goOnline();
+    expect(await until(() => !!ada.holder()?.connected)).toBe(true);
+    const made = await ada.createOnboardLink({ target: { kind: 'space', space: 'Album' }, page });
+    const dir = ada.home.dir;
+
+    const ben = person('Ben', { holdAtLinks: true });
+    await ben.goOnline();
+    await ben.followOnboardLink(made.link);
+    expect(await until(() => !!ben.holder()?.connected)).toBe(true);
+    expect(await until(async () => (await ben.members('Album')).length === 2)).toBe(true);
+    expect(await until(async () => (await ada.members('Album')).length === 2)).toBe(true);
+    // Ada is away when the photo is sent, and Ben is when she is back.
+    await ada.close();
+    const photo = new Uint8Array(40_000).map((_, i) => (i * 7) & 255);
+    const file = await ben.putFile({ data: Buffer.from(photo).toString('base64'), name: 'photo.jpg', type: 'image/jpeg' });
+    await ben.say({ space: 'Album', text: 'Look', file });
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+    await ben.close();
+
+    const again = WeaveNode.open(dir);
+    nodes.push(again);
+    await again.goOnline();
+    expect(await until(async () => (await again.messages('Album')).some((m) => m.text === 'Look'))).toBe(true);
+    const got = await again.blob(file.ref);
+    expect(Buffer.from(got.data, 'base64').equals(Buffer.from(photo))).toBe(true);
+  });
 });

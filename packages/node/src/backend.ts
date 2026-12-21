@@ -2750,6 +2750,8 @@ export interface Backend {
   fileRange(input: { ref: string; size: number; from: number; to: number }): Promise<{ data: string }>;
   /** How far a large file made here got to this node's storage node (Weave Web: others fetch it from there); null where nothing is handed on. */
   fileSent(root: string): Promise<{ sent: number; chunks: number } | null>;
+  /** Room for a large file of this size where this node hands its files on (a phone: its storage node); null where it hands them nowhere. */
+  fileRoom(size: number): Promise<{ used: number; quota: number; fits: boolean } | null>;
   setMaintainer(input: { project: string; who: string; on: boolean }): Promise<void>;
   /** Invite a whole group into a project; its current members take part right away. */
   inviteGroup(input: { project: string; group: string }): Promise<void>;
@@ -3038,7 +3040,7 @@ export const RPC_METHODS: readonly RpcMethod[] = [
   'addService', 'artifacts', 'catalog', 'catalogArtifact', 'listInCatalog', 'unlistFromCatalog', 'openWebsite', 'services', 'setService', 'removeService', 'serviceProfiles', 'servicesIn', 'shippedServices', 'serviceActions', 'servicePanels', 'serviceLists', 'setServicePolicy', 'setArtifactAccess', 'withdrawArtifact', 'launchWebsite', 'programConsents', 'withdrawProgramConsent', 'releaseFile', 'getArtifactFile', 'artifactFileJob', 'fetchers', 'addFetcher', 'setFetcher', 'removeFetcher', 'keyvaults', 'addKeyvault', 'removeKeyvault', 'addClientApp', 'removeClientApp', 'setupPacks', 'startKeyvaultApp', 'keyvaultOwners', 'finishKeyvaultApp', 'keyvaultReachable', 'removeKeyvaultApp', 'handKeyvault', 'serviceSettings', 'setServiceSetting', 'startServiceSignIn', 'finishServiceSignIn', 'askService', 'serviceRequests', 'platforms', 'accountProof', 'linkAccount', 'startAccountProof', 'finishAccountProof', 'accounts', 'myAccounts',
   'createCommunity', 'community', 'setCommunity', 'setModerator',
   'agentBoards', 'closeBoardToAgents', 'posts', 'post', 'submit', 'confirmCoauthor', 'coauthorRequests', 'editPost', 'deletePost', 'upvote', 'save', 'share', 'boards', 'setBoard', 'curate', 'setBoardLens', 'shareLens', 'boardView', 'boardAction', 'lensFile', 'lensKinds', 'lensSite', 'lensNet', 'allowLensNet', 'allowLensLocation', 'widgetReleases', 'sendWidget', 'widgetView', 'widgetAction', 'approveWidget',
-  'project', 'setProjectPage', 'putBlob', 'putFile', 'blob', 'fileBegin', 'fileAppend', 'fileEnd', 'fileRange', 'fileSent', 'setMaintainer', 'inviteGroup', 'uninviteGroup', 'setRule', 'admissions', 'admit', 'decline',
+  'project', 'setProjectPage', 'putBlob', 'putFile', 'blob', 'fileBegin', 'fileAppend', 'fileEnd', 'fileRange', 'fileSent', 'fileRoom', 'setMaintainer', 'inviteGroup', 'uninviteGroup', 'setRule', 'admissions', 'admit', 'decline',
   'setEdge', 'social', 'profile', 'setProfile', 'imprint', 'setImprint', 'avatars', 'setSpacePhoto', 'stickers', 'addSticker', 'removeSticker', 'setSessionAvatar', 'directory', 'find', 'contactLink', 'addContact',
   'identityInfo', 'keys', 'revokeKey', 'rotateRoot', 'harnesses', 'connectHarness', 'dismissHarnesses', 'requestPermission', 'requestHand', 'permissionRequests', 'answerPermission', 'openInApp',
   'showPosts', 'mentions', 'followClaudeCode', 'claudeCode', 'sessions', 'activeSessions', 'session', 'focusedSession', 'workOn', 'doneWith', 'restack', 'workTarget', 'expectSession', 'rememberFolder', 'folders', 'setSessionRole', 'workers', 'hideSession', 'unhideSessions', 'assign', 'nameSession',

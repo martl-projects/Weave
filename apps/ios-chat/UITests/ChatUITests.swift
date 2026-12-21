@@ -17,6 +17,7 @@ final class ChatUITests: XCTestCase {
         // A network of the check's own, or the public one.
         // A check asks nobody for notifications: iOS's question would stand over the screens it looks at.
         app.launchEnvironment["WEAVE_CHECK"] = "1"
+        if let clip = ProcessInfo.processInfo.environment["WEAVE_CLIP"] { app.launchEnvironment["WEAVE_CHECK_VIDEO"] = clip }
         if let bootstrap = said["WEAVE_BOOTSTRAP"], !bootstrap.isEmpty { app.launchEnvironment["WEAVE_BOOTSTRAP"] = bootstrap }
         // Where links are made here: the check's own page, not Weave Web's.
         if let page = said["WEAVE_LINK_PAGE"] { app.launchEnvironment["WEAVE_LINK_PAGE"] = page }
@@ -43,7 +44,9 @@ final class ChatUITests: XCTestCase {
         project.tap()
         XCTAssertTrue(app.buttons["Chat"].waitForExistence(timeout: 20), "the project's boards didn't open")
         shot("2b-project-boards")
+        work(app)
         app.navigationBars.buttons.element(boundBy: 0).tap()
+        me(app)
         app.buttons["Chats"].tap()
         links(app)
         // Someone came with a link that asks first: said above the chats, and let in from there.
@@ -128,13 +131,15 @@ final class ChatUITests: XCTestCase {
         sleep(4)
         app.coordinate(withNormalizedOffset: CGVector(dx: 0.17, dy: 0.43)).tap()
         sleep(8)
-        if app.buttons["send"].isHittable, pictures.count > before {
+        if field.isHittable, pictures.count > before {
             shot("5a3-photo")
-        } else if !app.buttons["send"].isHittable {
+        } else if !field.isHittable {
             app.coordinate(withNormalizedOffset: CGVector(dx: 0.09, dy: 0.125)).tap()
             sleep(2)
         }
         shot("5a4-after")
+        voice(app)
+        video(app)
         // The person's own stickers: one chosen goes into the line as its code, and out.
         app.buttons["Stickers"].tap()
         let hello = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Hello")).firstMatch
@@ -281,6 +286,166 @@ final class ChatUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["Lesezeichen"].waitForExistence(timeout: 20), "the chat didn't come back")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         XCTAssertTrue(app.staticTexts["Familie"].waitForExistence(timeout: 20), "the list didn't come back")
+    }
+
+    /// Voice messages (a hum, VoiceRecorder says why): with the hands free, held down, and thrown away; each that was
+    /// sent is there to play, and so is the one the computer answers with.
+    private func voice(_ app: XCUIApplication) {
+        let plays = app.buttons.matching(NSPredicate(format: "identifier == 'voice-play'"))
+        let there = { (n: Int) in XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", n), object: plays)], timeout: 90) == .completed }
+        let mic = app.buttons["mic"]
+        XCTAssertTrue(mic.waitForExistence(timeout: 10), "there is no button to record")
+        // Thrown away: nothing goes out.
+        mic.tap()
+        let bin = app.buttons["Discard recording"]
+        XCTAssertTrue(bin.waitForExistence(timeout: 10), "it doesn't record")
+        sleep(1)
+        bin.tap()
+        XCTAssertTrue(mic.waitForExistence(timeout: 10), "the line didn't come back")
+        // Slid to the left: thrown away too.
+        mic.press(forDuration: 1.2, thenDragTo: app.buttons["Photo"])
+        XCTAssertTrue(mic.waitForExistence(timeout: 10), "the line didn't come back after the slide")
+        XCTAssertEqual(plays.count, 0, "what was thrown away was sent")
+        // With the hands free.
+        mic.tap()
+        sleep(12)
+        shot("5a5-voice-recording")
+        app.buttons["send"].tap()
+        // The computer answers the first one.
+        XCTAssertTrue(there(2), "the voice message and its answer aren't there: \(plays.count)")
+        // Held down, sent when let go.
+        mic.press(forDuration: 2.2)
+        XCTAssertTrue(there(3), "what was recorded while held wasn't sent: \(plays.count)")
+        sleep(1)
+        plays.element(boundBy: 1).tap()
+        XCTAssertTrue(app.buttons["Pause"].waitForExistence(timeout: 10), "the computer's voice message doesn't play")
+        shot("5a6-voice-playing")
+        let speed = app.buttons.matching(identifier: "voice-speed").element(boundBy: 1)
+        XCTAssertTrue(speed.waitForExistence(timeout: 5), "a playing voice message offers no speed: " + app.buttons.allElementsBoundByIndex.map { "\($0.identifier)/\($0.label)" }.joined(separator: " | "))
+        speed.tap()
+        XCTAssertEqual(speed.value as? String, "1.5×", "the speed didn't change")
+        XCTAssertTrue(app.buttons["Pause"].waitForNonExistence(timeout: 40), "it doesn't come to its end")
+    }
+
+    /// In a project: an issue is taken and moved on, a new one opened, a proposal voted on, and the website the
+    /// computer serves is visited, with a word said there.
+    private func work(_ app: XCUIApplication) {
+        let back = { app.navigationBars.buttons.element(boundBy: 0).tap() }
+        let becomes = { (element: XCUIElement, format: String, value: String) in XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: format, value), object: element)], timeout: 30) == .completed }
+        XCTAssertTrue(app.staticTexts["Aufgaben"].waitForExistence(timeout: 30), "the project's board of issues didn't come")
+        app.staticTexts["Aufgaben"].tap()
+        let issue = app.staticTexts["Würfel fehlen"]
+        XCTAssertTrue(issue.waitForExistence(timeout: 30), "the issue didn't come")
+        issue.tap()
+        let state = app.buttons["issue-state"]
+        XCTAssertTrue(state.waitForExistence(timeout: 30), "the issue doesn't say how it stands")
+        XCTAssertEqual(state.value as? String, "open")
+        app.buttons["issue-take"].tap()
+        XCTAssertTrue(app.staticTexts["issue-whose"].waitForExistence(timeout: 30), "the issue wasn't taken")
+        XCTAssertEqual(app.staticTexts["issue-whose"].label, "Taken by Lena")
+        // Taken, it is in progress; from there the person says it is done.
+        XCTAssertTrue(becomes(state, "value == %@", "in-progress"), "a taken issue isn't in progress: \(state.value ?? "")")
+        state.tap()
+        app.buttons["Done"].tap()
+        XCTAssertTrue(becomes(state, "value == %@", "done"), "the issue didn't move on: \(state.value ?? "")")
+        shot("2b1-issue")
+        back()
+        app.buttons["New issue"].tap()
+        let heading = app.textFields["title"]
+        XCTAssertTrue(heading.waitForExistence(timeout: 20), "the page to open an issue on didn't come")
+        heading.typeText("Regeln aufschreiben\n")
+        app.textViews["text"].typeText("Damit alle gleich spielen")
+        app.buttons["post"].tap()
+        XCTAssertTrue(app.staticTexts["Regeln aufschreiben"].waitForExistence(timeout: 30), "the new issue isn't on its board")
+        shot("2b2-issues")
+        back()
+        app.staticTexts["Entscheidungen"].tap()
+        let proposal = app.staticTexts["Spieleabend am Freitag"]
+        XCTAssertTrue(proposal.waitForExistence(timeout: 30), "the proposal didn't come")
+        proposal.tap()
+        let yes = app.buttons["vote-yes"]
+        XCTAssertTrue(yes.waitForExistence(timeout: 30), "the proposal offers no vote")
+        yes.tap()
+        XCTAssertTrue(becomes(yes, "value == %@", "chosen"), "the vote wasn't taken")
+        XCTAssertTrue(app.staticTexts["proposal-standing"].label.hasPrefix("1 yes · 0 no"), "the vote isn't counted: \(app.staticTexts["proposal-standing"].label)")
+        shot("2b3-proposal")
+        back()
+        back()
+        // The website: the node goes to the computer, and its page shows.
+        let site = app.staticTexts["Spielplatz"]
+        XCTAssertTrue(site.waitForExistence(timeout: 60), "the project's website isn't listed: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        site.tap()
+        let page = app.webViews.staticTexts["Hallo vom Computer"]
+        let shown = page.waitForExistence(timeout: 90)
+        shot("2b4-website")
+        XCTAssertTrue(shown, "the website's page didn't show: " + app.staticTexts.allElementsBoundByIndex.map(\.label).joined(separator: " | "))
+        app.buttons["Website chat"].tap()
+        let field = app.textFields["website-message"]
+        XCTAssertTrue(field.waitForExistence(timeout: 20), "the website's chat didn't open")
+        field.tap()
+        field.typeText("Bin da\n")
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Bin da'")).firstMatch.waitForExistence(timeout: 30), "what was said on the website isn't there")
+        shot("2b5-website-chat")
+        app.buttons["Done"].tap()
+        back()
+        XCTAssertTrue(app.buttons["Chat"].waitForExistence(timeout: 20), "the project didn't come back after its website")
+    }
+
+    /// The person's own: their name changed (and back), a new look rolled and kept, and where their chats are kept.
+    private func me(_ app: XCUIApplication) {
+        app.buttons["more"].tap()
+        app.buttons["You and this phone"].tap()
+        let name = app.staticTexts["me-name"]
+        let becomes = { (value: String) in XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", value), object: name)], timeout: 30) == .completed }
+        XCTAssertTrue(name.waitForExistence(timeout: 20), "the person's own screen didn't come")
+        XCTAssertTrue(becomes("Lena"), "it doesn't say who they are: \(name.label)")
+        let rename = { (typed: String) in
+            app.cells["me-rename"].tap()
+            let field = app.alerts.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10), "the name can't be changed")
+            field.typeText(typed)
+            app.alerts.buttons["Save"].tap()
+        }
+        rename(" M")
+        XCTAssertTrue(becomes("Lena M"), "the name didn't change: \(name.label)")
+        app.cells["me-roll"].tap()
+        let keep = app.cells["me-keep"]
+        XCTAssertTrue(keep.waitForExistence(timeout: 90), "no new look was rolled")
+        sleep(1)
+        shot("2b6-me-rolled")
+        keep.tap()
+        XCTAssertTrue(keep.waitForNonExistence(timeout: 30), "the look wasn't kept")
+        XCTAssertTrue(app.cells["me-held"].exists, "it doesn't say where the chats are kept")
+        rename(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2))
+        XCTAssertTrue(becomes("Lena"), "the name didn't change back: \(name.label)")
+        sleep(2)
+        shot("2b7-me")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+    }
+
+    /// A video goes out (the check's own: held on the photo button), the computer's copy of it comes in, each shows
+    /// its first picture, and one plays over the chat.
+    private func video(_ app: XCUIApplication) {
+        guard ProcessInfo.processInfo.environment["WEAVE_CLIP"] != nil else { return }
+        let videos = app.buttons.matching(identifier: "video-play")
+        let there = { (n: Int) in XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "count == %d", n), object: videos)], timeout: 180) == .completed }
+        app.buttons["Photo"].press(forDuration: 1.2)
+        shot("5a7-video-sending")
+        XCTAssertTrue(there(2), "the video and the computer's copy of it aren't there: \(videos.count)")
+        XCTAssertTrue(app.staticTexts["video-sending"].waitForNonExistence(timeout: 20) || !app.staticTexts["video-sending"].isHittable, "the strip of a video that was sent stays")
+        let drawn = NSPredicate(format: "value == %@", "with its picture")
+        for i in 0..<2 {
+            XCTAssertEqual(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: drawn, object: videos.element(boundBy: i))], timeout: 60), .completed, "video \(i) shows no picture: \(videos.element(boundBy: i).value ?? "")")
+        }
+        XCTAssertTrue(videos.element(boundBy: 1).label.hasPrefix("Video 0:0"), "the computer's video doesn't say how long it is: \(videos.element(boundBy: 1).label)")
+        shot("5a8-videos")
+        videos.element(boundBy: 1).tap()
+        let close = app.buttons["Close"]
+        XCTAssertTrue(close.waitForExistence(timeout: 20), "the video doesn't open: " + app.buttons.allElementsBoundByIndex.map { "\($0.identifier)/\($0.label)" }.joined(separator: " | "))
+        shot("5a9-video-playing")
+        // The player puts its buttons away while it plays: closed at once, or pulled down as a person would.
+        if close.exists { close.tap() } else { app.swipeDown(velocity: .fast) }
+        XCTAssertTrue(app.buttons["mic"].waitForExistence(timeout: 10), "the chat didn't come back after the video")
     }
 
     /// A link for the group, made in the three steps the desktop has; the check's starter follows it afterwards.

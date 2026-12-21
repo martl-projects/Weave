@@ -33,6 +33,13 @@ import type { PushForward } from './pushrelay.ts';
  */
 
 const QUOTA = 512 * 1024 * 1024;
+/**
+ * A large file (a video) is held this long from when it was handed over, then its room is free again: who was to see it
+ * has it by then, and its maker's device hands it over again when someone asks later (martl, 18.12.2026: two days).
+ */
+const FILE_HOLD_MS = 2 * 24 * 60 * 60 * 1000;
+/** How often what is held too long is looked for. */
+const FILE_SWEEP_MS = 60 * 60 * 1000;
 /** Rekey events kept per space for an account's person (the newest). */
 const MAX_OFFERED = 32;
 /** Over the quota nothing new is collected; this far over, a browser can't sync either (it could fill a disk otherwise). */
@@ -116,6 +123,8 @@ export interface StorageOptions {
   dir: string;
   network: StorageNetworks;
   quota?: number;
+  /** How long a large file handed over is held, in milliseconds (two days unless said). */
+  fileHold?: number;
   /**
    * Web Push (docs/web-push.md): the contact push services see on this node's requests (its page's address), and for
    * tests the fetch, the endpoints taken besides the real push services, and the way to other storage nodes.
@@ -287,7 +296,25 @@ export class StorageNode {
       const path = join(node.#dir, 'accounts', folder, 'account.json');
       if (existsSync(path)) await node.#start(JSON.parse(readFileSync(path, 'utf8')) as AccountFile);
     }
+    node.expireFiles();
+    node.#sweep = setInterval(() => node.expireFiles(), FILE_SWEEP_MS);
+    node.#sweep.unref?.();
     return node;
+  }
+
+  #sweep?: ReturnType<typeof setInterval>;
+
+  /** Let go of the large files held longer than the hold time, in every account; their room counts as free at once. */
+  expireFiles(now = Date.now()): number {
+    let freed = 0;
+    for (const account of this.#accounts.values()) {
+      const went = account.files.expire(this.#options.fileHold ?? FILE_HOLD_MS, now);
+      if (!went) continue;
+      account.fileBytes = Math.max(0, account.fileBytes - went);
+      freed += went;
+      this.measure(account.file.id);
+    }
+    return freed;
   }
 
   async #start(file: AccountFile): Promise<Account> {
@@ -1210,6 +1237,7 @@ export class StorageNode {
   async close(): Promise<void> {
     if (this.#closing) return;
     this.#closing = true;
+    clearInterval(this.#sweep);
     for (const account of this.#accounts.values()) {
       for (const session of account.sessions) session.close();
       await account.network.destroy().catch(() => {});

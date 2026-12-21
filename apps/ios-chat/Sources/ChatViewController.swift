@@ -1,6 +1,7 @@
 import PhotosUI
 import QuickLook
 import UIKit
+import UniformTypeIdentifiers
 import WeaveNode
 
 /// One chat, a group's or a direct one, as a stream of lines, the way a live chat reads (martl, 10.12.2026: like
@@ -44,6 +45,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     private let answering = UIView()
     private let answeringText = UILabel()
     private var answeringHeight: NSLayoutConstraint?
+    /// This chat's video on its way out, above the line.
+    private let videoBar = VideoSendingBar()
+    private var videoHeight: NSLayoutConstraint?
+    private var videoWatching: NSObjectProtocol?
     /// The reactions a held line offers.
     private static let quick = ["👍", "❤️", "😂", "🎉"]
     /// The chat's mini apps, each by its message: a view is made once and kept while the chat is open.
@@ -52,6 +57,14 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// The group's own stickers: their pictures by name.
     private var group: [String: String] = [:]
     private let send = UIButton(type: .system)
+    /// Where the button to send stands while nothing is written: held down it records until it is let go, tapped it
+    /// records with the hands free.
+    private let mic = UIButton(type: .system)
+    private let voiceBar = VoiceBar()
+    /// What is being recorded, or was and waits to be sent.
+    private var recorder: VoiceRecorder?
+    /// The finger is on the button, from where.
+    private var held: CGFloat?
     private var fieldHeight: NSLayoutConstraint?
     private var watching: NSObjectProtocol?
     private var keyboard: NSObjectProtocol?
@@ -70,6 +83,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     deinit {
         if let watching { NotificationCenter.default.removeObserver(watching) }
         if let keyboard { NotificationCenter.default.removeObserver(keyboard) }
+        if let videoWatching { NotificationCenter.default.removeObserver(videoWatching) }
     }
 
     /// The last line, in sight.
@@ -140,6 +154,9 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             head.show(post)
             head.onVote = { [weak self] value in self?.vote(value) }
             head.onLink = { [weak self] link in self.map { Links.open(link, from: $0) } }
+            head.work.onStatus = { [weak self] status in self?.work("setIssueStatus", ["issue": post.id, "status": status]) }
+            head.work.onTake = { [weak self] in self?.work("claimIssue", ["issue": post.id]) }
+            head.work.onChoice = { [weak self] choice in self?.work("vote", ["proposal": post.id, "choice": choice]) }
             self.head = head
             table.tableHeaderView = head
         }
@@ -163,6 +180,19 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         send.accessibilityLabel = "Send"
         send.isEnabled = false
         send.translatesAutoresizingMaskIntoConstraints = false
+
+        mic.setImage(UIImage(systemName: "mic.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 20, weight: .medium)), for: .normal)
+        mic.tintColor = Theme.soft
+        mic.accessibilityLabel = "Record a voice message"
+        mic.accessibilityIdentifier = "mic"
+        mic.addTarget(self, action: #selector(recordFree), for: .touchUpInside)
+        let hold = UILongPressGestureRecognizer(target: self, action: #selector(recordHeld(_:)))
+        hold.minimumPressDuration = 0.25
+        hold.allowableMovement = .greatestFiniteMagnitude
+        mic.addGestureRecognizer(hold)
+        mic.translatesAutoresizingMaskIntoConstraints = false
+        voiceBar.onDiscard = { [weak self] in self?.discardVoice() }
+        voiceBar.translatesAutoresizingMaskIntoConstraints = false
 
         view.addSubview(table)
         view.addSubview(bar)
@@ -196,8 +226,17 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         bar.contentView.addSubview(answering)
         let answeringHeight = answering.heightAnchor.constraint(equalToConstant: 0)
         self.answeringHeight = answeringHeight
+        videoBar.onStop = { [weak self] in self.map { VideoOutbox.shared.cancel(in: $0.space.id) } }
+        videoBar.translatesAutoresizingMaskIntoConstraints = false
+        bar.contentView.addSubview(videoBar)
+        let videoHeight = videoBar.heightAnchor.constraint(equalToConstant: 0)
+        self.videoHeight = videoHeight
+        // In a check, a video named by the check goes out when the photo button is held (the photos are another program's).
+        if ProcessInfo.processInfo.environment["WEAVE_CHECK_VIDEO"] != nil { photo.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(checkVideo(_:)))) }
         bar.contentView.addSubview(field)
         bar.contentView.addSubview(send)
+        bar.contentView.addSubview(voiceBar)
+        bar.contentView.addSubview(mic)
         let fieldHeight = field.heightAnchor.constraint(equalToConstant: 42)
         self.fieldHeight = fieldHeight
         NSLayoutConstraint.activate([
@@ -223,7 +262,11 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             leave.centerYAnchor.constraint(equalTo: answeringText.centerYAnchor),
             leave.widthAnchor.constraint(equalToConstant: 32),
             leave.heightAnchor.constraint(equalToConstant: 32),
-            field.topAnchor.constraint(equalTo: answering.bottomAnchor, constant: 8),
+            videoBar.topAnchor.constraint(equalTo: answering.bottomAnchor),
+            videoBar.leadingAnchor.constraint(equalTo: answering.leadingAnchor),
+            videoBar.trailingAnchor.constraint(equalTo: answering.trailingAnchor),
+            videoHeight,
+            field.topAnchor.constraint(equalTo: videoBar.bottomAnchor, constant: 8),
             field.bottomAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor, constant: -8),
             photo.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor, constant: 8),
             photo.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -3),
@@ -240,15 +283,30 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             send.bottomAnchor.constraint(equalTo: field.bottomAnchor, constant: -3),
             send.widthAnchor.constraint(equalToConstant: 36),
             send.heightAnchor.constraint(equalToConstant: 36),
+            mic.centerXAnchor.constraint(equalTo: send.centerXAnchor),
+            mic.centerYAnchor.constraint(equalTo: send.centerYAnchor),
+            mic.widthAnchor.constraint(equalToConstant: 44),
+            mic.heightAnchor.constraint(equalToConstant: 42),
+            voiceBar.leadingAnchor.constraint(equalTo: bar.contentView.leadingAnchor, constant: 12),
+            voiceBar.trailingAnchor.constraint(equalTo: field.trailingAnchor),
+            voiceBar.bottomAnchor.constraint(equalTo: field.bottomAnchor),
+            voiceBar.heightAnchor.constraint(equalToConstant: 42),
             hint.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 17),
             hint.topAnchor.constraint(equalTo: field.topAnchor, constant: 11),
         ])
 
+        showButtons()
         // Something of this chat came (a message, a reaction): read again.
         watching = NotificationCenter.default.addObserver(forName: .weaveEvent, object: nil, queue: .main) { [weak self] note in
             guard let self, let scope = note.userInfo?["scope"] as? String, scope.hasSuffix(self.space.id) else { return }
             self.load()
         }
+        // This chat's video got further, went out or failed.
+        videoWatching = NotificationCenter.default.addObserver(forName: VideoOutbox.changed, object: nil, queue: .main) { [weak self] note in
+            guard let self, note.object as? String == self.space.id else { return }
+            self.showVideo()
+        }
+        showVideo()
         // The keyboard comes: the stream's end stays in sight above it.
         keyboard = NotificationCenter.default.addObserver(forName: UIResponder.keyboardDidShowNotification, object: nil, queue: .main) { [weak self] _ in self?.toEnd(animated: true) }
         load()
@@ -258,6 +316,18 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         if isViewLoaded, !rows.isEmpty { load() }
+    }
+
+    /// Away from here: a recording stops and waits to be sent; gone back to the list, it is thrown away.
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isMovingFromParent {
+            discardVoice()
+            VoicePlayer.shared.stop()
+        } else if recorder?.recording == true {
+            recorder?.stop()
+            voiceWaits()
+        }
     }
 
     private func grew0(_ now: Int) -> Bool { now != count || now == 0 }
@@ -312,6 +382,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
                 if let id = self.post?.id, let now: Post = try? await AppDelegate.node.call("post", [id]) {
                     self.post = now
                     self.head?.show(now)
+                    await self.showWork()
                     self.fitHead()
                 }
                 let own = await Stickers.ofGroup(self.space.id)
@@ -358,6 +429,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     }
 
     @objc private func say() {
+        if recorder != nil { return sendVoice() }
         let text = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         field.text = ""
@@ -395,7 +467,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         if let message {
             let said = NSMutableAttributedString(string: "Answering ", attributes: [.font: Theme.font(13, .regular, like: .footnote), .foregroundColor: Theme.soft])
             said.append(NSAttributedString(string: message.by.name ?? String(message.by.did.suffix(8)), attributes: [.font: Theme.font(13, .bold, rounded: true, like: .footnote), .foregroundColor: Theme.name(message.by.did)]))
-            let what = message.text.isEmpty ? (message.file != nil ? "a picture" : message.widget?.title ?? "") : LinkText.plain(message.text)
+            let what = message.text.isEmpty ? (message.file?.brief ?? message.widget?.title ?? "") : LinkText.plain(message.text)
             said.append(NSAttributedString(string: "  " + what.replacingOccurrences(of: "\n", with: " "), attributes: [.font: Theme.font(13, .regular, like: .footnote), .foregroundColor: Theme.soft]))
             answeringText.attributedText = said
         }
@@ -497,8 +569,10 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     @objc private func choosePhoto() {
         var choice = PHPickerConfiguration()
-        choice.filter = .images
+        choice.filter = .any(of: [.images, .videos])
         choice.selectionLimit = 1
+        // As it is, not made to fit first: the app makes a video smaller itself.
+        choice.preferredAssetRepresentationMode = .current
         let photos = PHPickerViewController(configuration: choice)
         photos.delegate = self
         present(photos, animated: true)
@@ -506,7 +580,18 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
 
     func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
         picker.dismiss(animated: true)
-        guard let chosen = results.first?.itemProvider, chosen.canLoadObject(ofClass: UIImage.self) else { return }
+        guard let chosen = results.first?.itemProvider else { return }
+        if chosen.hasItemConformingToTypeIdentifier(UTType.movie.identifier) {
+            // The file is lent for this call only: a copy of ours goes on.
+            chosen.loadFileRepresentation(forTypeIdentifier: UTType.movie.identifier) { [weak self] url, _ in
+                guard let url else { return }
+                let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "." + (url.pathExtension.isEmpty ? "mov" : url.pathExtension))
+                guard (try? FileManager.default.copyItem(at: url, to: copy)) != nil else { return }
+                DispatchQueue.main.async { self?.send(video: copy) }
+            }
+            return
+        }
+        guard chosen.canLoadObject(ofClass: UIImage.self) else { return }
         chosen.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
             guard let image = object as? UIImage else { return }
             DispatchQueue.main.async { self?.send(photo: image) }
@@ -552,6 +637,175 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
+    // MARK: - A video
+
+    @objc private func checkVideo(_ press: UILongPressGestureRecognizer) {
+        guard press.state == .began, let path = ProcessInfo.processInfo.environment["WEAVE_CHECK_VIDEO"] else { return }
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        guard (try? FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: copy)) != nil else { return }
+        send(video: copy)
+    }
+
+    /// The video goes out as a message of its own, with what stands in the line as its words: once it is made smaller
+    /// and is where the others get it from (VideoOutbox), which the strip above the line follows.
+    private func send(video url: URL) {
+        guard VideoOutbox.shared.state(in: space.id)?.failed != nil || VideoOutbox.shared.state(in: space.id) == nil else {
+            try? FileManager.default.removeItem(at: url)
+            let say = UIAlertController(title: nil, message: "A video is on its way already. The next one can go once it is sent.", preferredStyle: .alert)
+            say.addAction(UIAlertAction(title: "OK", style: .default))
+            present(say, animated: true)
+            return
+        }
+        VideoOutbox.shared.cancel(in: space.id)
+        let text = field.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        var saying: [String: Any] = ["space": space.id, "text": text]
+        if let post { saying["post"] = post.id }
+        if let answered { saying["replyTo"] = answered.id }
+        field.text = ""
+        textViewDidChange(field)
+        answer(nil)
+        VideoOutbox.shared.send(url, in: space.id, saying: saying)
+    }
+
+    /// The strip above the line, as this chat's video stands; gone once it is sent, and the chat is read again.
+    private func showVideo() {
+        let sending = VideoOutbox.shared.state(in: space.id)
+        let shown = (videoHeight?.constant ?? 0) > 0
+        if let sending { videoBar.show(sending) }
+        videoHeight?.constant = sending == nil ? 0 : sending?.failed == nil ? 40 : 76
+        if shown, sending == nil { load() }
+    }
+
+    // MARK: - A voice message
+
+    /// The button at the line's end: to send what is written or recorded, or to record.
+    private func showButtons() {
+        let written = !field.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        mic.isHidden = recorder == nil ? written : held == nil
+        send.isHidden = !mic.isHidden
+        send.isEnabled = written || recorder != nil
+        voiceBar.isHidden = recorder == nil
+        for other in [field, photo, stickers] { other.alpha = recorder == nil ? 1 : 0 }
+        mic.tintColor = held == nil ? Theme.soft : Theme.coral
+        mic.transform = held == nil ? .identity : CGAffineTransform(scaleX: 1.35, y: 1.35)
+    }
+
+    @objc private func recordFree() { record() }
+
+    /// Held down: recorded until it is let go, and sent then; slid far enough to the left it is thrown away.
+    @objc private func recordHeld(_ hold: UILongPressGestureRecognizer) {
+        let x = hold.location(in: view).x
+        switch hold.state {
+        case .began:
+            held = x
+            record()
+        case .changed:
+            guard let from = held, recorder != nil else { return }
+            let part = max(0, min(1, (from - x) / 110))
+            voiceBar.slid(part)
+            if part == 1 {
+                discardVoice()
+                UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
+            }
+        case .ended:
+            // Thrown away before, or never begun (iOS asked whether it may).
+            guard held != nil else { return }
+            held = nil
+            if recorder != nil { sendVoice() } else { showButtons() }
+        default:
+            guard held != nil else { return }
+            held = nil
+            if recorder != nil {
+                recorder?.stop()
+                voiceWaits()
+            }
+            showButtons()
+        }
+    }
+
+    private func record() {
+        guard recorder == nil else { return }
+        VoiceRecorder.allowed { [weak self] yes, asked in
+            guard let self else { return }
+            guard yes else {
+                self.held = nil
+                self.showButtons()
+                return self.askForMicrophone()
+            }
+            // iOS's question took the finger off the button: the next time it records.
+            if asked {
+                self.held = nil
+                return self.showButtons()
+            }
+            let recorder = VoiceRecorder()
+            recorder.onTick = { [weak self] seconds, loud in self?.voiceBar.tick(seconds, loud) }
+            recorder.onStopped = { [weak self] in self?.voiceWaits() }
+            do {
+                try recorder.start()
+            } catch {
+                self.held = nil
+                self.showButtons()
+                return self.tell(error)
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            self.recorder = recorder
+            self.voiceBar.begin(held: self.held != nil)
+            self.showButtons()
+        }
+    }
+
+    /// It stopped by itself: there to send or to throw away.
+    private func voiceWaits() {
+        held = nil
+        voiceBar.waits()
+        showButtons()
+    }
+
+    private func discardVoice() {
+        held = nil
+        recorder?.discard()
+        recorder = nil
+        showButtons()
+    }
+
+    /// What was recorded goes out as a message of its own. If that fails it stays, to try again.
+    private func sendVoice() {
+        guard let recorder else { return }
+        recorder.stop()
+        // A tap by mistake, not a word said.
+        guard recorder.seconds >= 0.7, let data = try? Data(contentsOf: recorder.url), !data.isEmpty else { return discardVoice() }
+        voiceWaits()
+        send.isEnabled = false
+        let answered = self.answered
+        let name = Message.Attachment.voiceName(seconds: max(1, Int(recorder.seconds.rounded())))
+        Task { @MainActor in
+            do {
+                guard let file = try await AppDelegate.node.call("putFile", [["data": data.base64EncodedString(), "name": name, "type": "audio/mp4"]]) as? [String: Any] else { return }
+                var saying: [String: Any] = ["space": self.space.id, "text": "", "file": file]
+                if let post = self.post { saying["post"] = post.id }
+                if let answered { saying["replyTo"] = answered.id }
+                try await AppDelegate.node.call("say", [saying])
+                self.answer(nil)
+                self.discardVoice()
+                self.load()
+            } catch {
+                Log.say("chat [voice] not sent: \(error.localizedDescription)")
+                self.showButtons()
+                self.tell(error)
+            }
+        }
+    }
+
+    /// The microphone was refused before: only the phone's settings can change that.
+    private func askForMicrophone() {
+        let ask = UIAlertController(title: "Weave Chat may not use the microphone", message: "Allow it in Settings to record voice messages.", preferredStyle: .alert)
+        ask.addAction(UIAlertAction(title: "Not now", style: .cancel))
+        ask.addAction(UIAlertAction(title: "Settings", style: .default) { _ in
+            if let settings = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(settings) }
+        })
+        present(ask, animated: true)
+    }
+
     /// The person's stickers: the one tapped goes into the line as its code, where the cursor is.
     @objc private func chooseSticker() {
         Task { @MainActor in
@@ -587,6 +841,29 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
         }
     }
 
+    /// What the post is beyond a post (an issue's state, a proposal's votes), as the node says it now.
+    private func showWork() async {
+        guard let post, let head else { return }
+        var issue: IssueFacts?
+        var proposal: ProposalFacts?
+        if post.type == "issue", let all: [IssueFacts] = try? await AppDelegate.node.call("issues", [space.id]) { issue = all.first { $0.id == post.id } }
+        if post.type == "proposal", let all: [ProposalFacts] = try? await AppDelegate.node.call("proposals", [space.id]) { proposal = all.first { $0.id == post.id } }
+        head.work.show(issue: issue, proposal: proposal)
+    }
+
+    /// Something done about the issue or the proposal: said to the node, and shown as it stands then.
+    private func work(_ method: String, _ input: [String: Any]) {
+        Task { @MainActor in
+            do {
+                _ = try await AppDelegate.node.call(method, [input])
+                await self.showWork()
+                self.fitHead()
+            } catch {
+                self.tell(error)
+            }
+        }
+    }
+
     /// The post's head takes the height its text needs, at the table's width.
     private func fitHead() {
         guard let head, table.bounds.width > 0 else { return }
@@ -604,7 +881,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
     /// The line grows with what is written, up to five lines; then it scrolls.
     func textViewDidChange(_ textView: UITextView) {
         hint.isHidden = !textView.text.isEmpty
-        send.isEnabled = !textView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        showButtons()
         let wanted = textView.sizeThatFits(CGSize(width: textView.bounds.width, height: .greatestFiniteMagnitude)).height
         let most = (textView.font?.lineHeight ?? 20) * 5 + 22
         textView.isScrollEnabled = wanted > most
@@ -624,6 +901,7 @@ final class ChatViewController: UIViewController, UITableViewDataSource, UITable
             cell.show(message, group: group, mini: minis[message.id])
             cell.onPicture = { [weak self] image in self?.present(PictureViewController(image), animated: true) }
             cell.onFile = { [weak self] file in self?.tapped(file) }
+            cell.onVideo = { [weak self] file in self.map { Video.play(file, from: $0) } }
             cell.onLink = { [weak self] link in self.map { Links.open(link, from: $0) } }
             return cell
         }
@@ -895,6 +1173,8 @@ final class StreamCell: UITableViewCell {
     var onPicture: ((UIImage) -> Void)?
     /// Its file was tapped: brought, stopped or opened.
     var onFile: ((Message.Attachment) -> Void)?
+    /// Its video was tapped: played.
+    var onVideo: ((Message.Attachment) -> Void)?
     /// A link in it was tapped, or the card of one.
     var onLink: ((String) -> Void)? { didSet { line.onLink = onLink } }
     /// Where the first of its Weave links leads.
@@ -902,6 +1182,8 @@ final class StreamCell: UITableViewCell {
 
     /// A file that isn't a picture: its name and size, and how far it has come.
     private let fileRow = UIButton(type: .system)
+    private let voiceRow = VoiceRow()
+    private let videoRow = VideoRow()
     private let face = AvatarView()
     private let line = LinkLabel()
     private let sticker = UIImageView()
@@ -934,11 +1216,12 @@ final class StreamCell: UITableViewCell {
         picture.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(pictureTapped)))
 
         fileRow.addTarget(self, action: #selector(fileTapped), for: .touchUpInside)
+        videoRow.addTarget(self, action: #selector(videoTapped), for: .touchUpInside)
         NotificationCenter.default.addObserver(self, selector: #selector(fileChanged(_:)), name: ChatFiles.changed, object: nil)
 
         link.addTarget(self, action: #selector(linkTapped), for: .touchUpInside)
         sticker.contentMode = .scaleAspectFit
-        let column = UIStackView(arrangedSubviews: [line, link, fileRow, sticker, picture, card])
+        let column = UIStackView(arrangedSubviews: [line, link, voiceRow, videoRow, fileRow, sticker, picture, card])
         column.axis = .vertical
         column.alignment = .leading
         column.spacing = 8
@@ -980,8 +1263,12 @@ final class StreamCell: UITableViewCell {
 
     /// The file this line offers: any that isn't shown as a picture.
     private var offered: Message.Attachment? {
-        guard let file = current?.file, !(file.type.hasPrefix("image/") && file.ref.hasPrefix("wblob:")) else { return nil }
+        guard let file = current?.file, file.voiceSeconds == nil, !file.isVideo, !(file.type.hasPrefix("image/") && file.ref.hasPrefix("wblob:")) else { return nil }
         return file
+    }
+
+    @objc private func videoTapped() {
+        if let file = videoRow.file { onVideo?(file) }
     }
 
     @objc private func fileTapped() {
@@ -989,11 +1276,13 @@ final class StreamCell: UITableViewCell {
     }
 
     @objc private func fileChanged(_ note: Notification) {
-        if let file = offered, note.object as? String == file.ref { showFile() }
+        if let file = current?.file, note.object as? String == file.ref { showFile() }
     }
 
     /// The file's row as it stands: to bring, on its way (a tap stops it), here to open, or what went wrong.
     private func showFile() {
+        voiceRow.show(current?.file.flatMap { $0.voiceSeconds == nil ? nil : $0 })
+        videoRow.show(current?.file.flatMap { $0.isVideo ? $0 : nil })
         guard let file = offered else {
             fileRow.isHidden = true
             return
