@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WeaveNode, closeOpenStores } from '../src/index.ts';
+import { reach } from './helpers/asking.ts';
 import { OidcStub, SmtpStub, VaultStub } from './helpers/stubs.ts';
 
 const dirs: string[] = [];
@@ -169,6 +170,7 @@ describe('the admin console', { timeout: 120_000 }, () => {
     // Noah enrolls, and his node gets an agent.
     const sync = (from: WeaveNode, to: WeaveNode) => from.replica.events().forEach((e) => to.replica.ingest(e));
     const noah = await WeaveNode.enroll(await acme.enrollLink(), mkdtempSync(join(tmpdir(), 'weave-roles-noah-')), { idToken: ({ nonce }) => oidc.token({ nonce, sub: 'noah', email: 'noah@acme.example', groups: ['employees'] }), name: 'Noah' });
+    reach([acme, noah]);
     const both = async () => {
       sync(acme, noah);
       sync(noah, acme);

@@ -68,3 +68,45 @@ Tested here without a real Vault or identity provider: the stand-ins follow Vaul
 - **Hold** stops shredding (by anyone), destroying the company key, forgetting and letting go; **archive nodes** (`"archive": true`) never forget or let go.
 - **Not tried against a real Vault or identity provider:** tested against stand-ins that follow Vault's Transit and JWT-auth APIs and OIDC (test/helpers/stubs.ts). A first company pilot is where these get tried for real.
 - Measured: opening a busy home and reading are close to stage 1 (feed again 165 ms, posts 49 ms on 10k events); the first feed after start is slower (584 ms) from per-post lifetimes and holding.
+
+## Through the company's node (since 21.12.2026)
+
+martl, 21.12.2026: only the company's node talks to the key service, so no tokens are handed around.
+
+Until then every member's node signed in to the key service itself, with the person's company sign-in. The space's maker
+names that service's address, and a node didn't check whose space it was: a sign-in could go to an address the company
+never chose. Now nothing of a member's goes to any key service.
+
+- **Who signs in there:** the node of whoever put the space under a key service (a company's spaces: the company's node),
+  with its own credentials, from its environment. Only to an https address (or this computer), and never on to where that
+  redirects.
+- **Everyone else asks that node** (`keydesk.ts`), on the connection between the two (`ask`/`answer` in session2.ts), to wrap
+  or unwrap a company half. Nothing of it is written to a log.
+- **Who gets an answer:** a member of the space, by the key their connection proved. An agent's or a service's key, a
+  storage node and someone frozen or removed get none. Nobody else, the holder of an invite link included.
+- **A new company account asks to be let in** the same way. Its identity has to name this company, its sign-in has to be
+  made for that identity, and its enrollment link has to be live and its own. The company's node then puts it in the
+  company group, and gives it the group's keys as they are now. (Before, it was to write its own join, once it had the
+  group's setting. But since sync protocol 4 a space goes only to its members, so over a real network that never came
+  and no new company account got in. The tests handed events over by hand and didn't see it; one now goes over a network.)
+- **The sign-in:** where the company vouches for its people, its node wants to see a current sign-in once an hour. The ID
+  token goes there boxed to the company, only when asked for, and only to the company the account belongs to. Someone
+  blocked at the sign-in gets no keys once their last token ran out, an hour at most, and reads nothing once the
+  offline allowance (`graceHours`) is over too.
+- **The answer** is boxed, hybrid, to a key made for that one question and thrown away.
+- **A company account that is out** (frozen, or out of the company group) deletes its sign-in from its computer.
+
+**What changes for a company.**
+
+- **Update the company's server first.** Members on this version ask it, and one from before doesn't answer: they work on
+  within the offline allowance. Members on an older version go on signing in to the key service themselves, so leave
+  their access there until everyone has updated.
+- **Then take the employees' access to the key service away:** Vault's JWT role, Key Vault's "Crypto User" for the
+  employees and the delegated `user_impersonation`, the AWS role, Google's workload identity pool. Only the server needs
+  any. `jwt`, `role` and `workload` in a space's setting are still read, and mean nothing.
+- **The server has to be reachable** more than before: while it is down, members work on for the offline allowance (8
+  hours as a rule). A standby answers too.
+- **The key service's log** now names only the server. Who was given keys, and who was refused and why, is in the server's
+  own log, once an hour per person and space.
+- **A space put under a key service by a person** (`weave manage`, no company): their node answers, with `WEAVE_VAULT_TOKEN`
+  and the like in its environment.

@@ -44,21 +44,22 @@ export interface KeyProvider {
   describe(): { kind: string; keyRef: string };
 }
 
-/** A provider as a managed space names it (in its signed setting): no secrets in here. */
+/**
+ * A provider as a managed space names it (in its signed setting): no secrets in here. `jwt`, `role` and `workload` said how
+ * people signed in there themselves, in settings from before 0.44: only the company's node does now (keydesk.ts), so
+ * they are read and mean nothing.
+ */
 export type ProviderSpec =
   | { kind: 'local' }
   | { kind: 'vault'; address: string; key: string; mount?: string; jwt?: { mount?: string; role: string } }
-  /** Azure Key Vault (an RSA key) with Entra ID: `tenant` and `clientId` for signing in by the person's token or a client secret. */
+  /** Azure Key Vault (an RSA key) with Entra ID: `tenant` and `clientId` of the server's app, which signs in with a client secret. */
   | { kind: 'azure'; vault: string; key: string; tenant?: string; clientId?: string; authority?: string }
   /**
-   * AWS KMS (stage 16): a symmetric key (its ARN or alias) in `region`. People take on `role` with their company sign-in
-   * (AssumeRoleWithWebIdentity); `endpoint` and `sts` for VPC or FIPS endpoints.
+   * AWS KMS (stage 16): a symmetric key (its ARN or alias) in `region`; `endpoint` for VPC or FIPS endpoints.
    */
   | { kind: 'aws'; region: string; key: string; role?: string; endpoint?: string; sts?: string }
   /**
-   * Google Cloud KMS (stage 16): a symmetric key (projects/…/locations/…/keyRings/…/cryptoKeys/…). People reach it through
-   * Workload Identity Federation with their company sign-in: `workload` names the provider
-   * (projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>).
+   * Google Cloud KMS (stage 16): a symmetric key (projects/…/locations/…/keyRings/…/cryptoKeys/…).
    */
   | { kind: 'gcp'; key: string; workload?: string; endpoint?: string; sts?: string };
 
@@ -84,16 +85,9 @@ export class LocalProvider implements KeyProvider {
   }
 }
 
-/** How a node signs in to Vault: a token it was given, or the person's SSO token through Vault's JWT auth. */
+/** How the company's node signs in to its key service: with credentials of its own. Never a person's sign-in. */
 export interface VaultCredentials {
   token?: string;
-  /** The employee's current OIDC ID token, for Vault's JWT auth. */
-  idToken?: () => string | undefined;
-  /**
-   * An access token for a resource (e.g. `https://vault.azure.net/user_impersonation`), issued to the
-   * signed-in person from their sign-in's refresh token (delegated access): how employees reach Azure Key Vault.
-   */
-  delegated?: (scope: string) => Promise<string | undefined>;
   /** Azure: an access token for Key Vault, given directly. */
   azureToken?: string;
   /** Azure: an app's client secret (for service nodes such as attestors and archives). */
@@ -129,12 +123,11 @@ export function envCredentials(env: NodeJS.ProcessEnv = process.env): VaultCrede
  * HashiCorp Vault's Transit engine. The space and epoch are Transit's
  * derivation context (the key must be created with `derived=true`), so a
  * wrapped part opens only for its own space and epoch, and every decrypt is in
- * Vault's audit log with the token that asked.
+ * Vault's audit log.
  */
 export class VaultTransitProvider implements KeyProvider {
   readonly #spec: Extract<ProviderSpec, { kind: 'vault' }>;
   readonly #credentials: VaultCredentials;
-  #token?: { value: string; until: number };
 
   constructor(spec: Extract<ProviderSpec, { kind: 'vault' }>, credentials: VaultCredentials) {
     this.#spec = spec;
@@ -160,20 +153,9 @@ export class VaultTransitProvider implements KeyProvider {
     await this.#call('DELETE', `keys/${this.#spec.key}`);
   }
 
-  async #login(): Promise<string> {
-    if (this.#credentials.token) return this.#credentials.token;
-    if (this.#token && this.#token.until > Date.now()) return this.#token.value;
-    const jwt = this.#credentials.idToken?.();
-    if (!this.#spec.jwt || !jwt) throw new Error(`no way to sign in to Vault at ${this.#spec.address}: sign in with your company (weave sso) or set a Vault token`);
-    const res = await send(`${this.#spec.address}/v1/auth/${this.#spec.jwt.mount ?? 'jwt'}/login`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ role: this.#spec.jwt.role, jwt }) });
-    if (!res.ok) throw new Error(`Vault refused the sign-in (${res.status})`);
-    const auth = ((await res.json()) as { auth: { client_token: string; lease_duration: number } }).auth;
-    this.#token = { value: auth.client_token, until: Date.now() + Math.max(60, auth.lease_duration - 30) * 1000 };
-    return auth.client_token;
-  }
-
   async #call(method: string, path: string, body?: unknown): Promise<{ data: Record<string, unknown> }> {
-    const token = await this.#login();
+    const { token } = this.#credentials;
+    if (!token) throw new Error(`no way to sign in to Vault at ${this.#spec.address}: set WEAVE_VAULT_TOKEN`);
     const res = await send(`${this.#spec.address}/v1/${this.#spec.mount ?? 'transit'}/${path}`, {
       method,
       headers: { 'x-vault-token': token, ...(body ? { 'content-type': 'application/json' } : {}) },
@@ -233,20 +215,13 @@ export class AzureKeyVaultProvider implements KeyProvider {
   }
 
   /**
-   * An Entra access token for Key Vault. A service (the company's server) uses its app's secret
-   * (client credentials); a person uses a token issued to them from their own sign-in (delegated,
-   * `user_impersonation`), so Key Vault's access rules and Entra's sign-in rules apply to them, and
-   * blocking them in Entra ends their access with their next token.
+   * An Entra access token for Key Vault: the company's server signs in with its app's secret (client credentials).
    */
   async #login(): Promise<string> {
     if (this.#credentials.azureToken) return this.#credentials.azureToken;
     if (this.#token && this.#token.until > Date.now()) return this.#token.value;
     const { tenant, clientId } = this.#spec;
-    if (!this.#credentials.azureClientSecret) {
-      const token = await this.#credentials.delegated?.('https://vault.azure.net/user_impersonation');
-      if (!token) throw new Error(`no way to sign in to Azure Key Vault ${this.#spec.vault}: sign in with your company in the app (weave sso)`);
-      return token;
-    }
+    if (!this.#credentials.azureClientSecret) throw new Error(`no way to sign in to Azure Key Vault ${this.#spec.vault}: set WEAVE_AZURE_CLIENT_SECRET`);
     if (!tenant || !clientId) throw new Error(`Azure Key Vault ${this.#spec.vault}: the server's app needs a tenant and a client id`);
     const form = new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, scope: 'https://vault.azure.net/.default', client_secret: this.#credentials.azureClientSecret });
     const res = await send(`${this.#spec.authority ?? 'https://login.microsoftonline.com'}/${tenant}/oauth2/v2.0/token`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form });
@@ -302,22 +277,14 @@ export function signV4(
   return { ...added, authorization: `AWS4-HMAC-SHA256 Credential=${credentials.accessKeyId}/${scope}, SignedHeaders=${names.join(';')}, Signature=${signature}` };
 }
 
-/** A name for a session in the key service's log: who signed in (their email or subject), as AWS allows it. */
-function sessionName(idToken: string): string {
-  const claims = JSON.parse(Buffer.from(idToken.split('.')[1] ?? '', 'base64url').toString() || '{}') as { email?: string; sub?: string };
-  return `weave-${claims.email ?? claims.sub ?? 'person'}`.replace(/[^\w+=,.@-]/g, '-').slice(0, 64);
-}
-
 /**
  * AWS KMS with a symmetric key. The space and epoch are the encryption context, so a wrapped part opens only
- * for its own space and epoch, and every decrypt is in CloudTrail with the context and who asked. People take
- * on the company's role with their company sign-in (the sign-in is an IAM OIDC provider), so they appear in
- * CloudTrail by their own session name; the company's server signs with its own keys.
+ * for its own space and epoch, and every decrypt is in CloudTrail with the context. The company's server signs with
+ * its own keys.
  */
 export class AwsKmsProvider implements KeyProvider {
   readonly #spec: Extract<ProviderSpec, { kind: 'aws' }>;
   readonly #credentials: VaultCredentials;
-  #session?: { accessKeyId: string; secretAccessKey: string; sessionToken: string; until: number; idToken: string };
 
   constructor(spec: Extract<ProviderSpec, { kind: 'aws' }>, credentials: VaultCredentials) {
     this.#spec = spec;
@@ -345,30 +312,16 @@ export class AwsKmsProvider implements KeyProvider {
     await this.#call('ScheduleKeyDeletion', { KeyId: id, PendingWindowInDays: 7 });
   }
 
-  async #keys(): Promise<{ accessKeyId: string; secretAccessKey: string; sessionToken?: string }> {
-    if (this.#credentials.aws) return this.#credentials.aws;
-    const idToken = this.#credentials.idToken?.();
-    if (this.#session && this.#session.until > Date.now() && this.#session.idToken === idToken) return this.#session;
-    if (!idToken || !this.#spec.role) throw new Error(`no way to sign in to AWS KMS (${this.#spec.key}): sign in with your company (weave sso)${this.#spec.role ? '' : ', and the company names the role people take on'}`);
-    const form = new URLSearchParams({ Action: 'AssumeRoleWithWebIdentity', Version: '2011-06-15', RoleArn: this.#spec.role, RoleSessionName: sessionName(idToken), WebIdentityToken: idToken, DurationSeconds: '3600' });
-    const res = await send(`${(this.#spec.sts ?? `https://sts.${this.#spec.region}.amazonaws.com`).replace(/\/$/, '')}/`, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: form });
-    const xml = await res.text();
-    const tag = (name: string) => new RegExp(`<${name}>([^<]*)</${name}>`).exec(xml)?.[1];
-    if (!res.ok) throw new Error(`AWS refused the sign-in (${tag('Code') ?? res.status}: ${tag('Message') ?? ''})`);
-    const accessKeyId = tag('AccessKeyId');
-    const secretAccessKey = tag('SecretAccessKey');
-    const sessionToken = tag('SessionToken');
-    if (!accessKeyId || !secretAccessKey || !sessionToken) throw new Error('AWS gave no credentials for the sign-in');
-    const until = Math.min(Date.parse(tag('Expiration') ?? '') || Date.now() + 3_600_000, Date.now() + 3_600_000) - 120_000;
-    this.#session = { accessKeyId, secretAccessKey, sessionToken, until, idToken };
-    return this.#session;
+  #keys(): NonNullable<VaultCredentials['aws']> {
+    if (!this.#credentials.aws) throw new Error(`no way to sign in to AWS KMS (${this.#spec.key}): set WEAVE_AWS_ACCESS_KEY_ID and WEAVE_AWS_SECRET_ACCESS_KEY`);
+    return this.#credentials.aws;
   }
 
   async #call(action: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
     const url = `${(this.#spec.endpoint ?? `https://kms.${this.#spec.region}.amazonaws.com`).replace(/\/$/, '')}/`;
     const text = JSON.stringify(body);
     const headers = { 'content-type': 'application/x-amz-json-1.1', 'x-amz-target': `TrentService.${action}` };
-    const res = await send(url, { method: 'POST', headers: { ...headers, ...signV4({ method: 'POST', url, headers, body: text }, await this.#keys(), this.#spec.region, 'kms') }, body: text });
+    const res = await send(url, { method: 'POST', headers: { ...headers, ...signV4({ method: 'POST', url, headers, body: text }, this.#keys(), this.#spec.region, 'kms') }, body: text });
     const answer = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       const type = String(answer.__type ?? res.status).split('#').pop() ?? '';
@@ -382,14 +335,13 @@ export class AwsKmsProvider implements KeyProvider {
 
 /**
  * Google Cloud KMS with a symmetric key. The space and epoch are the additional authenticated data, so a wrapped
- * part opens only for its own space and epoch; Cloud Audit Logs record each decrypt and who asked. People reach
- * it through Workload Identity Federation with their company sign-in (each is their own principal, so IAM and the
- * logs see them); the company's server uses a service account's key.
+ * part opens only for its own space and epoch; Cloud Audit Logs record each decrypt. The company's server uses a service
+ * account's key.
  */
 export class GcpKmsProvider implements KeyProvider {
   readonly #spec: Extract<ProviderSpec, { kind: 'gcp' }>;
   readonly #credentials: VaultCredentials;
-  #token?: { value: string; until: number; from?: string };
+  #token?: { value: string; until: number };
 
   constructor(spec: Extract<ProviderSpec, { kind: 'gcp' }>, credentials: VaultCredentials) {
     this.#spec = spec;
@@ -421,38 +373,18 @@ export class GcpKmsProvider implements KeyProvider {
   async #accessToken(): Promise<string> {
     if (this.#credentials.gcpToken) return this.#credentials.gcpToken;
     const account = this.#credentials.gcpServiceAccount;
-    const idToken = account ? undefined : this.#credentials.idToken?.();
-    if (this.#token && this.#token.until > Date.now() && this.#token.from === idToken) return this.#token.value;
-    let answer: { access_token?: string; expires_in?: number; error?: string; error_description?: string };
-    if (account) {
-      // A service account: a signed assertion for an access token (OAuth 2.0 JWT bearer).
-      const tokenUri = account.token_uri ?? 'https://oauth2.googleapis.com/token';
-      const now = Math.floor(Date.now() / 1000);
-      const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
-      const unsigned = `${part({ alg: 'RS256', typ: 'JWT', ...(account.private_key_id ? { kid: account.private_key_id } : {}) })}.${part({ iss: account.client_email, scope: 'https://www.googleapis.com/auth/cloudkms', aud: tokenUri, iat: now, exp: now + 3600 })}`;
-      const assertion = `${unsigned}.${createSign('RSA-SHA256').update(unsigned).sign(account.private_key).toString('base64url')}`;
-      const res = await send(tokenUri, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }) });
-      answer = (await res.json().catch(() => ({}))) as typeof answer;
-      if (!res.ok || !answer.access_token) throw new Error(`Google refused the service account (${answer.error ?? res.status}${answer.error_description ? `: ${answer.error_description}` : ''})`);
-    } else {
-      // A person: their company sign-in, exchanged for a federated token (Workload Identity Federation).
-      if (!idToken || !this.#spec.workload) throw new Error(`no way to sign in to Google Cloud KMS (${this.#spec.key}): sign in with your company (weave sso)${this.#spec.workload ? '' : ', and the company names its workload identity provider'}`);
-      const res = await send((this.#spec.sts ?? 'https://sts.googleapis.com/v1/token').replace(/\/$/, ''), {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          grantType: 'urn:ietf:params:oauth:grant-type:token-exchange',
-          audience: `//iam.googleapis.com/${this.#spec.workload}`,
-          scope: 'https://www.googleapis.com/auth/cloud-platform',
-          requestedTokenType: 'urn:ietf:params:oauth:token-type:access_token',
-          subjectToken: idToken,
-          subjectTokenType: 'urn:ietf:params:oauth:token-type:id_token',
-        }),
-      });
-      answer = (await res.json().catch(() => ({}))) as typeof answer;
-      if (!res.ok || !answer.access_token) throw new Error(`Google refused the sign-in (${answer.error ?? res.status}${answer.error_description ? `: ${answer.error_description}` : ''})`);
-    }
-    this.#token = { value: answer.access_token, until: Date.now() + Math.max(60, (answer.expires_in ?? 3600) - 120) * 1000, ...(idToken ? { from: idToken } : {}) };
+    if (this.#token && this.#token.until > Date.now()) return this.#token.value;
+    if (!account) throw new Error(`no way to sign in to Google Cloud KMS (${this.#spec.key}): set WEAVE_GCP_SERVICE_ACCOUNT`);
+    // A service account: a signed assertion for an access token (OAuth 2.0 JWT bearer).
+    const tokenUri = account.token_uri ?? 'https://oauth2.googleapis.com/token';
+    const now = Math.floor(Date.now() / 1000);
+    const part = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
+    const unsigned = `${part({ alg: 'RS256', typ: 'JWT', ...(account.private_key_id ? { kid: account.private_key_id } : {}) })}.${part({ iss: account.client_email, scope: 'https://www.googleapis.com/auth/cloudkms', aud: tokenUri, iat: now, exp: now + 3600 })}`;
+    const assertion = `${unsigned}.${createSign('RSA-SHA256').update(unsigned).sign(account.private_key).toString('base64url')}`;
+    const res = await send(tokenUri, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }) });
+    const answer = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; error?: string; error_description?: string };
+    if (!res.ok || !answer.access_token) throw new Error(`Google refused the service account (${answer.error ?? res.status}${answer.error_description ? `: ${answer.error_description}` : ''})`);
+    this.#token = { value: answer.access_token, until: Date.now() + Math.max(60, (answer.expires_in ?? 3600) - 120) * 1000 };
     return answer.access_token;
   }
 

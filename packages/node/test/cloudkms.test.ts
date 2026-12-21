@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WeaveNode, closeOpenStores, moveHomeKeyToKeyService, resolveHome, unlockHomeKey } from '../src/index.ts';
 import type { ProviderSpec, VaultCredentials } from '../src/keyproviders.ts';
 import { forgetVaults } from '../src/vault.ts';
+import { reach } from './helpers/asking.ts';
 import { AwsStub, GcpStub, OidcStub } from './helpers/stubs.ts';
 
 /*
@@ -38,7 +39,7 @@ function dir(): string {
 const sync = (from: WeaveNode, to: WeaveNode) => from.replica.events().forEach((e) => to.replica.ingest(e));
 const settle = () => new Promise((r) => setTimeout(r, 300));
 
-async function companyOn(provider: ProviderSpec, server: VaultCredentials, principalOf: () => string[]) {
+async function companyOn(provider: ProviderSpec, server: VaultCredentials, principals: () => string[]) {
   const home = dir();
   const acme = WeaveNode.init('Acme', home);
   acme.kmsCredentials = server;
@@ -48,6 +49,7 @@ async function companyOn(provider: ProviderSpec, server: VaultCredentials, princ
 
   // Kofi enrolls with his company sign-in only: no keys of the key service on his computer.
   const kofi = await WeaveNode.enroll(await acme.enrollLink(), dir(), { idToken: ({ nonce }) => oidc.token({ nonce, sub: 'kofi', email: 'kofi@acme.example', groups: ['employees'] }), name: 'Kofi' });
+  reach([acme, kofi]);
   sync(acme, kofi);
   sync(kofi, acme);
   await kofi.reconcile();
@@ -57,7 +59,8 @@ async function companyOn(provider: ProviderSpec, server: VaultCredentials, princ
   sync(acme, kofi);
   await kofi.reconcile();
   expect((await kofi.messages('Acme')).map((m) => m.text)).toContain('welcome to Acme');
-  expect(principalOf().length).toBeGreaterThan(0);
+  // The key service only ever saw the company's server.
+  expect(new Set(principals()).size).toBe(1);
 
   // The server's own home key, into the key service: a copy of the home opens nothing without it.
   await moveHomeKeyToKeyService(resolveHome(home), provider, server);
@@ -74,20 +77,15 @@ async function companyOn(provider: ProviderSpec, server: VaultCredentials, princ
 }
 
 describe('a company on a cloud key service', { timeout: 120_000 }, () => {
-  it('runs on AWS KMS: the server with its IAM keys, colleagues through the role their sign-in takes on', async () => {
+  it('runs on AWS KMS: the server with its IAM keys, colleagues through the server', async () => {
     const key = aws.createKey('acme');
-    const role = aws.createRole('weave-employees');
-    await companyOn({ kind: 'aws', region: aws.region, key, role, endpoint: aws.url, sts: aws.url }, { aws: aws.createUser('weave-server') }, () =>
-      aws.log.filter((l) => l.op === 'Decrypt' && l.principal === 'assumed-role/weave-employees/weave-kofi@acme.example').map((l) => l.principal),
-    );
+    await companyOn({ kind: 'aws', region: aws.region, key, endpoint: aws.url }, { aws: aws.createUser('weave-server') }, () => aws.log.map((l) => l.principal));
     // Every wrap is bound to its space and epoch.
     expect(aws.log.filter((l) => l.op === 'Encrypt').every((l) => l.context?.startsWith('weave/'))).toBe(true);
   });
 
-  it('runs on Google Cloud KMS: the server with its service account, colleagues through workload identity', async () => {
+  it('runs on Google Cloud KMS: the server with its service account, colleagues through the server', async () => {
     const key = gcp.createKey('acme');
-    await companyOn({ kind: 'gcp', key, workload: gcp.workload, endpoint: gcp.url, sts: `${gcp.url}/v1/token` }, { gcpServiceAccount: gcp.createServiceAccount('weave-server') }, () =>
-      gcp.log.filter((l) => l.op === 'decrypt' && l.principal.endsWith('/subject/kofi')).map((l) => l.principal),
-    );
+    await companyOn({ kind: 'gcp', key, endpoint: gcp.url }, { gcpServiceAccount: gcp.createServiceAccount('weave-server') }, () => gcp.log.map((l) => l.principal));
   });
 });

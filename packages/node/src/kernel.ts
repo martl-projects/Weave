@@ -672,6 +672,8 @@ export class Kernel {
       mayReceive: (scope, peer) => this.mayReceive(scope, peer),
       readOnly: (scope, peer) => this.readOnlyFor(scope, peer),
       deliverTo: (scope) => this.deliverTo(scope),
+      // The company's half of a key, from the company's node (keydesk.ts).
+      answer: (q, peer) => this.core.managed.answer(q, peer),
     };
   }
 

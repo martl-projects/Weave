@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { WeaveNode, closeOpenStores } from '../src/index.ts';
+import { reach } from './helpers/asking.ts';
 import { OidcStub, VaultStub } from './helpers/stubs.ts';
 import { forgetVaults } from '../src/vault.ts';
 import { loadConfig, moveHomeKeyToKeyService, resolveHome, saveConfig, unlockHomeKey } from '../src/index.ts';
@@ -31,6 +32,7 @@ function dir(): string {
 const person = (name: string) => WeaveNode.init(name, dir());
 const sync = (from: WeaveNode, to: WeaveNode) => from.replica.events().forEach((e) => to.replica.ingest(e));
 const syncAll = (all: WeaveNode[]) => {
+  reach(all);
   for (let round = 0; round < 2; round++) for (const from of all) for (const to of all) if (from !== to) sync(from, to);
 };
 const settle = () => new Promise((r) => setTimeout(r, 300));

@@ -6,6 +6,8 @@ import { type KeyProvider, type ProviderSpec, type VaultCredentials, envCredenti
 import { type StoredSpace } from './spacestore.ts';
 import { readSecretJson, writeSecretJson } from './vault.ts';
 import type { SpaceKind, SpaceState } from '@weave/core';
+import { type AskHost, type DeskHost, KeyDesk, ThroughCompany } from './keydesk.ts';
+import type { PeerIdentity } from '@weave/net';
 import type { WeaveNode } from './node.ts';
 
 /*
@@ -26,14 +28,15 @@ interface ManagedRaw {
 export interface ManagedCore {
   /** Decoded views go stale: keys came or went. */
   invalidateDecoded(): void;
-  delegated(scope: string): Promise<string | undefined>;
+  /** Asking the company's node for its half (keydesk.ts), and what answering takes. */
+  readonly asking: AskHost;
+  readonly desk: Omit<DeskHost, 'ours' | 'me' | 'now' | 'log'>;
   held(state: SpaceState): boolean;
   rotateKey(space: StoredSpace): void;
   saveSpace(space: StoredSpace): void;
   space(ref: string, kind?: SpaceKind): StoredSpace;
   spaceInfo(space: StoredSpace): SpaceInfo;
   readonly spaces: Map<string, StoredSpace>;
-  ssoToken(): string | undefined;
   state(space: StoredSpace): SpaceState;
 }
 
@@ -48,7 +51,7 @@ export class ManagedKeys {
 
   // ---------------------------------------------------------------- managed spaces (stage 6)
 
-  /** How this node signs in to key services: a token, or the person's SSO token (see #ssoToken). Set by the app or by tests. */
+  /** How this node signs in to a key service, for tests (else its environment: envCredentials). A member's node with none asks the company's. */
   kmsCredentials?: VaultCredentials;
   /** Unlocked epoch keys of managed spaces, in memory: `space:epoch` → key, until when. */
   #managedKeys = new Map<string, { key: string; until: number }>();
@@ -57,23 +60,49 @@ export class ManagedKeys {
   managedProblems = new Map<string, string>();
 
   /**
-   * A space's key service. Whoever made the space names its address, so what signs in there goes only where it belongs:
-   * this node's own credentials (from its environment) to a space it made itself, the person's company sign-in to a
-   * space of their company. Anyone else's space gets neither: its maker could have named a server of their own.
+   * A space's key service, as this node reaches it. Only the node of whoever made the space signs in there, with its own
+   * credentials (from its environment); everyone else asks that node (docs/v2-stage6.md, "Through the company's node").
+   * So nothing of a member's ever goes to an address someone else's space names.
    */
   provider(setting: ManagedSetting): KeyProvider {
-    const me = this.node.identity.author;
-    const credentials: VaultCredentials | undefined =
-      this.kmsCredentials ??
-      (setting.by === me
-        ? { ...envCredentials(process.env), idToken: () => this.core.ssoToken(), delegated: (scope) => this.core.delegated(scope) }
-        : setting.by === this.node.replica.authority.keys(me).org
-          ? { idToken: () => this.core.ssoToken(), delegated: (scope) => this.core.delegated(scope) }
-          : undefined);
     const spec = setting.provider as unknown as ProviderSpec;
-    if (!credentials && spec.kind !== 'local') throw new Error("this space's key service isn't your company's: your sign-in isn't sent there");
-    return providerFor(spec, this.node.home, credentials ?? {});
+    if (this.kmsCredentials) return providerFor(spec, this.node.home, this.kmsCredentials);
+    if (setting.by === this.node.identity.author) return providerFor(spec, this.node.home, envCredentials(process.env));
+    return new ThroughCompany(setting.by, this.core.asking);
   }
+
+  /** A new company account asks its company's node to be let into the company group (keydesk.ts): the group's keys. */
+  enter(company: Did, space: StoredSpace, invite: string, proof: string): Promise<Record<string, string>> {
+    return new ThroughCompany(company, this.core.asking).enter(spaceScope(space), invite, proof);
+  }
+
+  #desk?: KeyDesk;
+
+  /** A question from another node: for the keys of a space whose key service this node named. */
+  answer(q: Json, peer: PeerIdentity | undefined): Promise<Json> {
+    const me = this.node.identity.author;
+    this.#desk ??= new KeyDesk({
+      ...this.core.desk,
+      me: () => me,
+      now: () => this.node.clock(),
+      log: (line) => console.log(`weave: ${line}`),
+      ours: async (id) => {
+        const space = this.core.spaces.get(id);
+        const setting = space && this.managedRaw(space).setting;
+        if (!space || !setting || setting.by !== me) return undefined;
+        // Our own time with its keys may be up: who is in it can only be read with them.
+        await this.cipherReady(space);
+        return { state: this.core.state(space), provider: this.provider(setting), ...(setting.attestor ? { attestor: setting.attestor } : {}), ...(setting.company ? { company: setting.company } : {}) };
+      },
+    });
+    return this.#desk.answer(q, peer);
+  }
+  /** Keys of a space came another way than by its events: what was read with the ones before is read again. */
+  keysChanged(space: StoredSpace): void {
+    this.rawCache.delete(space.id);
+    this.core.invalidateDecoded();
+  }
+
   /** Per space, its managed setting and halves: built once, kept up to date as events come, dropped when its keys change. */
   rawCache = new Map<string, ManagedRaw>();
 

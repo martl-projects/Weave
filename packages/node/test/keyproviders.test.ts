@@ -32,7 +32,7 @@ describe('key providers', () => {
     await expect(local.unwrap(wrapped, { ...ctx, epoch: 3 })).rejects.toThrow();
   });
 
-  it('vault: Transit with a derivation context, a token or the person’s SSO token, and destroying the key', async () => {
+  it('vault: Transit with a derivation context, the server’s token, and destroying the key', async () => {
     vault.createKey('weave');
     const spec = { kind: 'vault' as const, address: vault.address, key: 'weave', jwt: { role: 'employees' } };
     const byToken = new VaultTransitProvider(spec, { token: vault.rootToken });
@@ -41,18 +41,8 @@ describe('key providers', () => {
     expect(await byToken.unwrap(wrapped, ctx)).toEqual(key);
     await expect(byToken.unwrap(wrapped, { ...ctx, space: 'project:other' })).rejects.toThrow(/Vault failed/);
 
-    // An employee signs in with their company account.
-    const idToken = oidc.token({ sub: 'kofi@acme', groups: ['employees'] });
-    const kofi = new VaultTransitProvider(spec, { idToken: () => idToken });
-    expect(await kofi.unwrap(wrapped, ctx)).toEqual(key);
-    expect(vault.audit.at(-1)).toMatchObject({ op: 'decrypt', sub: 'kofi@acme', context: 'weave/kms/v1:project:abc:2' });
-    // Offboarded: Vault refuses.
-    vault.disable('kofi@acme');
-    await expect(kofi.unwrap(wrapped, ctx)).rejects.toThrow(/refused/);
-    await expect(new VaultTransitProvider(spec, { idToken: () => idToken }).unwrap(wrapped, ctx)).rejects.toThrow(/refused the sign-in/);
-    // A forged token isn't taken.
-    const forged = oidc.token({ sub: 'mallory', signWith: (await import('node:crypto')).generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey });
-    await expect(new VaultTransitProvider(spec, { idToken: () => forged }).unwrap(wrapped, ctx)).rejects.toThrow(/refused the sign-in/);
+    await expect(new VaultTransitProvider(spec, {}).unwrap(wrapped, ctx)).rejects.toThrow(/no way to sign in/);
+    await expect(new VaultTransitProvider(spec, { token: 'expired' }).unwrap(wrapped, ctx)).rejects.toThrow(/refused/);
 
     // Shredding: the key is gone, and with it every wrapped part.
     await byToken.destroy();
@@ -60,7 +50,7 @@ describe('key providers', () => {
     await expect(byToken.unwrap(wrapped, ctx)).rejects.toThrow();
   });
 
-  it('azure: Key Vault RSA wrap bound to space and epoch, Entra sign-in by secret or a token issued to the person, and deleting the key', async () => {
+  it('azure: Key Vault RSA wrap bound to space and epoch, the server’s sign-in with its app’s secret, and deleting the key', async () => {
     const azure = await new AzureStub(oidc).start();
     try {
       azure.createKey('weave');
@@ -69,17 +59,7 @@ describe('key providers', () => {
       const wrapped = await service.wrap(key, ctx);
       expect(await service.unwrap(wrapped, ctx)).toEqual(key);
       await expect(service.unwrap(wrapped, { ...ctx, epoch: 3 })).rejects.toThrow(/another space or epoch/);
-      // An employee, through Entra with their company sign-in (no secret on the laptop).
-      // An employee: a Key Vault token issued to them from their own sign-in (delegated), not an app's credentials.
-      const asAda = async () => oidc.token({ sub: 'ada@acme', aud: 'https://vault.azure.net' });
-      const ada = new AzureKeyVaultProvider(spec, { delegated: asAda });
-      expect(await ada.unwrap(wrapped, ctx)).toEqual(key);
-      expect(azure.log.at(-1)).toEqual({ op: 'unwrapkey', sub: 'ada@acme' });
-      azure.disable('ada@acme');
-      await expect(new AzureKeyVaultProvider(spec, { delegated: asAda }).unwrap(wrapped, ctx)).rejects.toThrow(/refused/);
-      // A sign-in token alone is no way in: it isn't a Key Vault token.
-      const idToken = oidc.token({ sub: 'ada@acme' });
-      await expect(new AzureKeyVaultProvider(spec, { idToken: () => idToken }).unwrap(wrapped, ctx)).rejects.toThrow(/sign in with your company in the app/);
+      await expect(new AzureKeyVaultProvider(spec, {}).unwrap(wrapped, ctx)).rejects.toThrow(/no way to sign in/);
       // Deleting the key: nothing opens any more.
       await service.destroy();
       expect(azure.hasKey('weave')).toBe(false);
@@ -102,7 +82,7 @@ describe('key providers', () => {
     ).toBe('AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/iam/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7');
   });
 
-  it('aws: KMS with the space and epoch as encryption context, the server’s keys or a role taken on with the person’s sign-in, and deleting the key', async () => {
+  it('aws: KMS with the space and epoch as encryption context, the server’s keys, and deleting the key', async () => {
     const aws = await new AwsStub(oidc).start();
     try {
       const alias = aws.createKey('weave');
@@ -117,15 +97,8 @@ describe('key providers', () => {
       // A wrong secret doesn't sign.
       await expect(new AwsKmsProvider(spec, { aws: { accessKeyId: aws.createUser('x').accessKeyId, secretAccessKey: 'wrong' } }).wrap(key, ctx)).rejects.toThrow(/InvalidSignatureException/);
 
-      // A person: their company sign-in takes on the role, and KMS sees them by name.
-      const person = new AwsKmsProvider(spec, { idToken: () => oidc.token({ sub: 'kofi', email: 'kofi@acme.example' }) });
-      expect(await person.unwrap(wrapped, ctx)).toEqual(key);
-      expect(aws.log.filter((l) => l.op === 'Decrypt').map((l) => l.principal)).toContain('assumed-role/weave-employees/weave-kofi@acme.example');
       expect(aws.log.find((l) => l.op === 'Encrypt')?.context).toBe('weave/kms/v1:project:abc:2');
-      // A token for another app, or no role: no.
-      await expect(new AwsKmsProvider(spec, { idToken: () => oidc.token({ sub: 'kofi', aud: 'something-else' }) }).unwrap(wrapped, ctx)).rejects.toThrow(/InvalidIdentityToken/);
-      await expect(new AwsKmsProvider({ ...spec, role: 'arn:aws:iam::123456789012:role/nope' }, { idToken: () => oidc.token({ sub: 'kofi' }) }).unwrap(wrapped, ctx)).rejects.toThrow(/AccessDenied/);
-      await expect(new AwsKmsProvider({ ...spec, role: undefined }, {}).unwrap(wrapped, ctx)).rejects.toThrow(/sign in with your company/);
+      await expect(new AwsKmsProvider(spec, {}).unwrap(wrapped, ctx)).rejects.toThrow(/no way to sign in/);
 
       // Shredding schedules the key's deletion: nothing opens from then on.
       await server.destroy();
@@ -136,7 +109,7 @@ describe('key providers', () => {
     }
   });
 
-  it('gcp: Cloud KMS with the space and epoch as authenticated data, a service account or the person’s sign-in through workload identity, and destroying every version', async () => {
+  it('gcp: Cloud KMS with the space and epoch as authenticated data, a service account, and destroying every version', async () => {
     const gcp = await new GcpStub(oidc).start();
     try {
       const path = gcp.createKey('weave');
@@ -152,12 +125,7 @@ describe('key providers', () => {
       // Another key signs nothing.
       await expect(new GcpKmsProvider(spec, { gcpServiceAccount: { ...account, private_key: gcp.createServiceAccount('other').private_key } }).wrap(key, ctx)).rejects.toThrow(/Google refused the service account/);
 
-      // A person, through workload identity: their own principal.
-      const person = new GcpKmsProvider(spec, { idToken: () => oidc.token({ sub: 'lena' }) });
-      expect(await person.unwrap(wrapped, ctx)).toEqual(key);
-      expect(gcp.log.filter((l) => l.op === 'decrypt').map((l) => l.principal)).toContain('principal://iam.googleapis.com/projects/123456/locations/global/workloadIdentityPools/acme/subject/lena');
-      gcp.disable('lena');
-      await expect(new GcpKmsProvider(spec, { idToken: () => oidc.token({ sub: 'lena' }) }).unwrap(wrapped, ctx)).rejects.toThrow(/Google refused the sign-in/);
+      await expect(new GcpKmsProvider(spec, {}).unwrap(wrapped, ctx)).rejects.toThrow(/no way to sign in/);
 
       // A rotated key still opens what the older version wrapped; destroying takes every version.
       gcp.rotate(path);

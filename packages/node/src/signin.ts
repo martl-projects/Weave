@@ -156,22 +156,6 @@ export async function refreshSignIn(config: SignInConfig, refreshToken: string):
 }
 
 /**
- * An access token for another resource (e.g. Azure Key Vault), issued to the signed-in person from
- * their refresh token: delegated access, with the company sign-in's rules applied to them.
- */
-export async function delegatedToken(config: SignInConfig, refreshToken: string, scope: string): Promise<{ accessToken: string; expires: number; refreshToken?: string }> {
-  const { token_endpoint } = await discover(config.issuer);
-  const res = await fetch(token_endpoint, {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ grant_type: 'refresh_token', refresh_token: refreshToken, client_id: config.clientId, scope: `${scope} offline_access` }),
-  });
-  const answer = (await res.json().catch(() => ({}))) as { access_token?: string; expires_in?: number; refresh_token?: string; error_description?: string };
-  if (!res.ok || !answer.access_token) throw new Error(`the company's sign-in gave no token for ${scope} (${answer.error_description ?? res.status})`);
-  return { accessToken: answer.access_token, expires: Date.now() + Math.max(60, (answer.expires_in ?? 3600) - 60) * 1000, ...(answer.refresh_token ? { refreshToken: answer.refresh_token } : {}) };
-}
-
-/**
  * The program that opens a page, with its arguments: BROWSER's (a program and its own arguments, "node C:\path\open.mjs",
  * then the address), else the system's. On Windows that's explorer, which hands the address to the default browser
  * the way a click would; rundll32's url.dll read the old association instead, often still Edge whatever the person

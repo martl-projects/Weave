@@ -33,6 +33,7 @@ const { values, positionals } = parseArgs({
     name: { type: 'string' },
     vault: { type: 'string' },
     'vault-key': { type: 'string' },
+    // vault-role, aws-role, gcp-workload: from before only this server signed in to the key service; taken and unused.
     'vault-role': { type: 'string' },
     'azure-vault': { type: 'string' },
     'azure-key': { type: 'string' },
@@ -122,14 +123,12 @@ async function init(): Promise<void> {
         kind: 'aws',
         region: await answer(ask, 'AWS region', values['aws-region'] ?? env.WEAVE_AWS_REGION, 'eu-central-1'),
         key: await answer(ask, 'Its KMS key (symmetric; ARN or alias/…)', values['aws-key'] ?? env.WEAVE_AWS_KEY, 'alias/weave'),
-        role: await answer(ask, "The IAM role employees take on with their company sign-in (its ARN)", values['aws-role'] ?? env.WEAVE_AWS_ROLE),
       };
       if (!env.WEAVE_AWS_ACCESS_KEY_ID || !env.WEAVE_AWS_SECRET_ACCESS_KEY) throw new Error("set WEAVE_AWS_ACCESS_KEY_ID and WEAVE_AWS_SECRET_ACCESS_KEY (this server's IAM keys) first");
     } else if (kind === 'gcp') {
       provider = {
         kind: 'gcp',
         key: await answer(ask, 'Its Cloud KMS key (projects/…/locations/…/keyRings/…/cryptoKeys/…)', values['gcp-key'] ?? env.WEAVE_GCP_KEY),
-        workload: await answer(ask, 'The workload identity provider employees sign in through (projects/<number>/locations/global/workloadIdentityPools/…/providers/…)', values['gcp-workload'] ?? env.WEAVE_GCP_WORKLOAD),
       };
       if (!env.WEAVE_GCP_SERVICE_ACCOUNT && !env.WEAVE_GCP_TOKEN) throw new Error("set WEAVE_GCP_SERVICE_ACCOUNT (this server's service account key: the JSON, or its file) first");
     } else if (kind === 'azure') {
@@ -146,7 +145,6 @@ async function init(): Promise<void> {
         kind: 'vault',
         address: await answer(ask, 'Vault address', values.vault ?? env.WEAVE_VAULT_ADDR),
         key: await answer(ask, 'Its transit key (created with derived=true)', values['vault-key'] ?? env.WEAVE_VAULT_KEY, 'weave'),
-        jwt: { role: await answer(ask, "Vault's JWT role for employees", values['vault-role'] ?? env.WEAVE_VAULT_ROLE, 'employees') },
       };
       if (!env.WEAVE_VAULT_TOKEN) throw new Error("set WEAVE_VAULT_TOKEN (this server's Vault token) first");
     }

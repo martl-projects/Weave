@@ -1,7 +1,7 @@
 import { createHash, createPublicKey, createVerify } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join as joinPath, resolve as resolvePath } from 'node:path';
-import { type Access, type Box, type Did, type Json, KIND_ADMIT, KIND_ATTEST, KIND_BLOCK, KIND_CARRY, KIND_ESCROW, KIND_ESCROW_OPENED, KIND_FOLLOW, KIND_IDENTITY, KIND_IMPRINT, KIND_JOIN, KIND_LEAVE, KIND_LINK, KIND_MAINTAINER, KIND_MUTE, KIND_ORG_CHAT, KIND_ORG_CONSOLE, KIND_ORG_DONE, KIND_ORG_FREEZE, KIND_ORG_MAP, KIND_ORG_POLICY, KIND_ORG_REQUEST, KIND_ORG_SETTINGS, KIND_ORG_START, KIND_POST_DELETE, KIND_POST_EDIT, KIND_REKEY, KIND_ROTATE, KIND_SIGNIN, b64u, boxTo, canonicalKind, classOf, decodeContact, gift, isDid, normalizeWords, open, openBox, parseScope, randomBytes, recoveryIdentity, seal, sealFor, spaceScope } from '@weave/core';
+import { joinProven, type Access, type Box, type Did, type Json, KIND_ADMIT, KIND_ATTEST, KIND_BLOCK, KIND_CARRY, KIND_ESCROW, KIND_ESCROW_OPENED, KIND_FOLLOW, KIND_IDENTITY, KIND_IMPRINT, KIND_INVITE, KIND_INVITE_CLOSE, KIND_JOIN, KIND_LEAVE, KIND_LINK, KIND_MAINTAINER, KIND_MUTE, KIND_ORG_CHAT, KIND_ORG_CONSOLE, KIND_ORG_DONE, KIND_ORG_FREEZE, KIND_ORG_MAP, KIND_ORG_POLICY, KIND_ORG_REQUEST, KIND_ORG_SETTINGS, KIND_ORG_START, KIND_POST_DELETE, KIND_POST_EDIT, KIND_REKEY, KIND_ROTATE, KIND_SIGNIN, b64u, boxTo, canonicalKind, classOf, decodeContact, gift, isDid, normalizeWords, open, openBox, parseScope, randomBytes, recoveryIdentity, seal, sealFor, spaceScope } from '@weave/core';
 import { type AuditSink, type AuditSinkInput, type StreamedLine, newSink, sendLines, sinkTarget } from './auditsinks.ts';
 import { KIND_AVATAR } from './avatar.ts';
 import { type AuditLine, type AuditStreamInfo, type CompanyAgentInfo, type CompanyDeviceInfo, type CompanyInfo, type ConsoleInfo, type ConsoleRole, type CreateCompanyInput, type ExportLine, type LinkInfo, type Profile, type ScimInfo, type SignInStatus } from './backend.ts';
@@ -13,9 +13,9 @@ import { type ProviderSpec } from './keyproviders.ts';
 import { machinePolicy } from './machine.ts';
 import { invitationMail, mailServer, sendMail } from './mail.ts';
 import { type ScimDirectory, type ScimRequest, type ScimResponse, emptyDirectory, findPerson, groupsOf, hashToken, newScimToken, scimHandle, startScimServer, tokenMatches } from './scim.ts';
-import { browserSignIn, claimsOf, delegatedToken, openInBrowser, refreshSignIn, signInNonce } from './signin.ts';
+import { browserSignIn, claimsOf, openInBrowser, refreshSignIn, signInNonce } from './signin.ts';
 import { kemKeyOf, kindNames, mayDo } from '@weave/core';
-import { type StoredSpace } from './spacestore.ts';
+import { saveSpace, type StoredSpace } from './spacestore.ts';
 import { KIND_THEME } from './theme.ts';
 import { type Keystore, keystoresHere, moveHomeKey, readSecretJson, vaultOf, writeSecretJson } from './vault.ts';
 import type { Invite, Recipient, SpaceKeys, SpaceKind, SpaceState } from '@weave/core';
@@ -58,7 +58,7 @@ const escrowKey = (kmsPart: Uint8Array, companyPart: Uint8Array): Uint8Array => 
  * issuer's published keys (RS256), the issuer, the audience, the expiry.
  * Returns its claims, or throws.
  */
-export async function verifyIdToken(token: string, issuer: string, audience: string): Promise<{ sub: string; email?: string; groups: string[]; nonce?: string }> {
+export async function verifyIdToken(token: string, issuer: string, audience: string): Promise<{ sub: string; email?: string; groups: string[]; nonce?: string; exp: number }> {
   const [h, b, sig] = token.split('.');
   if (!h || !b || !sig) throw new Error('not a token');
   const header = JSON.parse(Buffer.from(h, 'base64url').toString()) as { alg?: string; kid?: string };
@@ -73,7 +73,7 @@ export async function verifyIdToken(token: string, issuer: string, audience: str
   if (!(Array.isArray(claims.aud) ? claims.aud : [claims.aud]).includes(audience)) throw new Error('wrong audience');
   if (!claims.exp || claims.exp * 1000 < Date.now()) throw new Error('expired');
   if (!claims.sub) throw new Error('no subject');
-  return { sub: claims.sub, ...(claims.email ? { email: claims.email } : {}), groups: Array.isArray(claims.groups) ? claims.groups.filter((g): g is string => typeof g === 'string') : [], ...(typeof claims.nonce === 'string' ? { nonce: claims.nonce } : {}) };
+  return { sub: claims.sub, exp: claims.exp, ...(claims.email ? { email: claims.email } : {}), groups: Array.isArray(claims.groups) ? claims.groups.filter((g): g is string => typeof g === 'string') : [], ...(typeof claims.nonce === 'string' ? { nonce: claims.nonce } : {}) };
 }
 
 /** What Companies needs of the node's internals, and nothing more (the node builds it in its constructor). */
@@ -196,25 +196,30 @@ export class Companies {
     this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(space), { kind: KIND_ESCROW_OPENED, body: { person, ...(request ? { for: request } : {}) } }));
     return request ? encodeRecoveryAnswer(person, boxTo(request, { words }) as unknown as Json) : words;
   }
-  /** The person's latest company sign-in (stage 6.3); none yet. */
-  ssoToken(): string | undefined {
-    return this.#sso()?.idToken;
+  /**
+   * This person's company sign-in while its token holds, boxed to their company, and to nobody else: what the company's
+   * node asks for before it hands out keys (keydesk.ts).
+   */
+  signInFor(company: Did): Box | undefined {
+    const sso = this.#sso();
+    if (!sso?.idToken || company !== this.node.replica.authority.keys(this.node.identity.author).org) return undefined;
+    if ((claimsOf(sso.idToken).exp ?? 0) * 1000 <= this.node.clock()) return undefined;
+    return this.#boxedSignIn(company, sso.idToken, sso.salt);
   }
 
-  /** Access tokens for other resources, issued to this person from their sign-in (stage 14), until they run out. */
-  #delegatedTokens = new Map<string, { token: string; until: number }>();
+  /** A sign-in as it is handed in: who hands it in, the salt that ties the token to them (0siqvEzB), and this computer's proof. */
+  #boxedSignIn(attestor: Did, idToken: string, salt: string | undefined): Box {
+    const device = this.#deviceProof(idToken);
+    return boxTo(this.core.encryptionKeyOf(attestor), { idToken, did: this.node.identity.author, ...(salt ? { salt } : {}), ...(device ? { device: device as unknown as Json } : {}) });
+  }
 
-  /** An access token for a resource (Azure Key Vault), as this person: from their sign-in's refresh token. */
-  async delegated(scope: string): Promise<string | undefined> {
-    const kept = this.#delegatedTokens.get(scope);
-    if (kept && kept.until > Date.now()) return kept.token;
-    const sso = this.#sso();
-    if (!sso?.refreshToken || !sso.issuer || !sso.clientId) return undefined;
-    const fresh = await delegatedToken({ issuer: sso.issuer, clientId: sso.clientId }, sso.refreshToken, scope);
-    // Entra may hand out a new refresh token with it: keep the newest.
-    if (fresh.refreshToken && fresh.refreshToken !== sso.refreshToken) this.saveSso({ ...sso, refreshToken: fresh.refreshToken });
-    this.#delegatedTokens.set(scope, { token: fresh.accessToken, until: fresh.expires });
-    return fresh.accessToken;
+  /** This account is no longer the company's: frozen by it, or out of its group. */
+  #leftCompany(): boolean {
+    const me = this.node.identity.author;
+    const org = this.node.replica.authority.keys(me).org;
+    if (!org || org === me) return false;
+    if (this.node.replica.authority.frozen(me)) return true;
+    return [...this.core.spaces.values()].some((s) => s.founder === org && !!this.#orgOf(s) && ((state) => !state.members.has(me) && (state.removed.has(me) || state.left.has(me)))(this.core.state(s)));
   }
 
   /** The company sign-in kept here (sealed at rest): the ID token, and what renews it (stage 13). */
@@ -242,6 +247,11 @@ export class Companies {
   async renewSignIn(): Promise<number> {
     const sso = this.#sso();
     if (!sso?.idToken) return 0;
+    // Out of the company: its sign-in, and what renews it, don't stay on this computer.
+    if (this.#leftCompany()) {
+      rmSync(joinPath(this.node.home.dir, 'sso.json'), { force: true });
+      return 1;
+    }
     const now = this.node.clock();
     let changed = 0;
     if (sso.refreshToken && sso.issuer && sso.clientId && (sso.expires ?? 0) - now < 10 * 60_000) {
@@ -286,6 +296,10 @@ export class Companies {
   async signInStatus(): Promise<SignInStatus> {
     const here = this.#companyHere();
     const group = this.#myCompanyGroup();
+    // A new account its company hasn't let in yet, and why.
+    const pending = here ? undefined : readSecretJson<Enrolling>(this.node.home, this.enrollFile);
+    const waiting = pending && this.core.spaces.get(pending.group);
+    if (waiting) return { company: true, name: this.node.nameOf(waiting.founder) ?? waiting.name, ...(this.#signInProblem ? { problem: this.#signInProblem } : {}) };
     if (!here || !group) return { company: false };
     const sso = this.#sso();
     const vouched = this.attestations(group, group.founder).get(this.node.identity.author);
@@ -766,16 +780,29 @@ export class Companies {
     const pending = readSecretJson<Enrolling>(this.node.home, this.enrollFile);
     if (!pending) return 0;
     const group = this.core.spaces.get(pending.group);
-    if (!group || !this.core.managed.managedRaw(group).setting?.attestor) return 0;
+    if (!group) return 0;
     let changed = 0;
     if (pending.idToken && this.#sso()?.idToken !== pending.idToken) this.saveSso({ ...(this.#sso() ?? {}), idToken: pending.idToken, salt: pending.salt, expires: (claimsOf(pending.idToken).exp ?? 0) * 1000 });
-    await this.core.managed.unlock(group);
-    if (this.core.managed.managedProblems.has(group.id)) return 0;
+    // First in: nothing of the group comes here before (a space goes only to its members).
     if (!pending.joined) {
-      this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(group), { kind: KIND_JOIN, body: { invite: pending.invite, ...(pending.proof ? { proof: pending.proof } : {}) } }));
+      try {
+        const keys = await this.core.managed.enter(group.founder, group, pending.invite, pending.proof ?? '');
+        for (const [epoch, key] of Object.entries(keys)) group.keys[epoch] ??= key;
+        saveSpace(this.node.home, group);
+        this.core.managed.keysChanged(group);
+        this.#signInProblem = undefined;
+      } catch (error) {
+        this.#signInProblem = (error as Error).message;
+        return changed;
+      }
       pending.joined = true;
+      writeSecretJson(this.node.home, this.enrollFile, pending);
       changed++;
     }
+    // Then the group arrives, with where its key service is.
+    if (!this.core.managed.managedRaw(group).setting?.attestor) return changed;
+    await this.core.managed.unlock(group);
+    if (this.core.managed.managedProblems.has(group.id)) return changed;
     if (pending.idToken) {
       await this.signIn({ space: group.id, idToken: pending.idToken, ...(pending.salt ? { salt: pending.salt } : {}) });
       delete pending.idToken;
@@ -1371,13 +1398,11 @@ export class Companies {
     const sso = this.#sso();
     // A token keeps its salt (a refreshed one too, while the company's sign-in keeps its nonce).
     const salt = input.salt ?? sso?.salt;
-    // Kept for the key service too (Vault's JWT auth), sealed at rest.
+    // Kept to renew it, and to show the company's node when it hands out keys, sealed at rest.
     this.saveSso({ ...(sso ?? {}), idToken: input.idToken, salt, expires: (claimsOf(input.idToken).exp ?? 0) * 1000 });
     await this.core.managed.unlock(space);
-    const device = this.#deviceProof(input.idToken);
-    // Who hands it in, and the salt that ties the token to them (0siqvEzB).
-    const box = boxTo(this.core.encryptionKeyOf(setting.attestor), { idToken: input.idToken, did: this.node.identity.author, ...(salt ? { salt } : {}), ...(device ? { device: device as unknown as Json } : {}) });
-    // A sign-in is what lets the company's key service open its half to us, so it can't wait for it: boxed to the attestor, it goes under the newest key at hand.
+    const box = this.#boxedSignIn(setting.attestor, input.idToken, salt);
+    // A sign-in is what lets the company hand us its half, so it can't wait for it: boxed to the attestor, it goes under the newest key at hand.
     const cipher = await this.core.managed.cipherReady(space);
     const athand = { ...cipher, keys: Object.fromEntries(Object.entries(cipher.keys).filter(([, key]) => key)) };
     this.node.replica.write(this.node.identity, sealFor(athand, { kind: KIND_SIGNIN, body: { box: box as unknown as Json } }));
@@ -1416,46 +1441,16 @@ export class Companies {
         const box = (d.inner.body as { box?: unknown } | null)?.box;
         const opened = box ? this.core.tryOpen((me) => openBox(me.keys.secretKey, me.keys.publicKey, box as unknown as Box) as { idToken?: unknown }) : undefined;
         if (typeof opened?.idToken !== 'string') continue;
-        const claims = await verifyIdToken(opened.idToken, config.issuer, config.audience).catch(() => undefined);
-        if (!claims) continue;
-        // The sign-in must be this identity's own (0siqvEzB): colleagues read the sealed sign-ins and could copy a box, and
-        // whoever sees a token (the key service takes it too) could hand it in as theirs. The token's nonce names the
-        // identity it was asked for; one without (a refreshed token) only renews who it vouched for already.
-        const handedIn = opened as { did?: unknown; salt?: unknown };
-        const salt = typeof handedIn.salt === 'string' ? handedIn.salt : undefined;
-        const bound = !!salt && claims.nonce === signInNonce(d.event.author, salt);
-        const renews = attested.get(d.event.author)?.subject === claims.sub;
-        const now = new Date(this.node.clock()).toISOString();
-        const taken = [...attested].some(([did, a]) => did !== d.event.author && a.subject === claims.sub && a.until > now);
-        const problem =
-          handedIn.did !== d.event.author ? 'this sign-in was handed in by someone else'
-          : salt && claims.nonce !== undefined && !bound ? 'this sign-in was made for another identity'
-          : !bound && !renews ? "this sign-in isn't tied to this identity: sign in from Weave on this computer"
-          : taken ? `${claims.email ?? claims.sub} is vouched for as another identity: that one has to lapse or be removed first`
-          : undefined;
-        if (problem) {
-          this.#signInRefused.set(d.event.author, { problem, time: d.event.time });
+        const checked = await this.#checkSignIn(space, d.event.author, opened, attested);
+        if (!checked) continue;
+        if ('problem' in checked) {
+          if (checked.of === 'identity') this.#signInRefused.set(d.event.author, { problem: checked.problem, time: d.event.time });
+          else if (checked.of === 'device') this.#deviceRefused.set(d.event.author, { problem: checked.problem, time: d.event.time });
+          if (checked.of !== 'identity') this.#signInRefused.delete(d.event.author);
           continue;
         }
+        const { claims, groups, device } = checked;
         this.#signInRefused.delete(d.event.author);
-        // With SCIM on, the directory decides: deactivated or unknown people aren't vouched for, and its groups count (stage 12).
-        let groups = claims.groups;
-        if (this.node.config.scim) {
-          const directory = this.#scimDirectory();
-          // The directory decides for those it knows: deactivated or deleted aren't vouched for; the rest get its groups.
-          // Those it doesn't know yet (before the first provisioning) keep their sign-in's groups.
-          const { user, deleted } = findPerson(directory, { subject: claims.sub, email: claims.email });
-          if (deleted || (user && !user.active)) continue;
-          if (user) groups = groupsOf(directory, user.id);
-        }
-        // With a device authority, only sign-ins from the company's computers.
-        const ca = this.#orgOf(space)?.deviceCA;
-        const checked = ca ? inspectDevice((opened as { device?: unknown }).device, ca, d.event.author, opened.idToken, this.node.clock()) : undefined;
-        if (checked && 'problem' in checked) {
-          this.#deviceRefused.set(d.event.author, { problem: checked.problem, time: d.event.time });
-          continue;
-        }
-        const device = checked?.device;
         this.#deviceRefused.delete(d.event.author);
         const until = new Date(this.node.clock() + (config.hours ?? 24) * 3_600_000).toISOString();
         this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(space), { kind: KIND_ATTEST, body: { did: d.event.author, subject: claims.sub, ...(claims.email ? { email: claims.email } : {}), groups, until, ...(device ? { device } : {}) } }));
@@ -1464,6 +1459,82 @@ export class Companies {
       }
     }
     return made;
+  }
+
+  /**
+   * Does this sign-in, handed in by this person, hold now? Its claims, or why it doesn't count (of: whose identity, which
+   * computer, or the company's directory); nothing for a token the company's sign-in didn't give, or one that ran out.
+   */
+  async #checkSignIn(space: StoredSpace, person: Did, opened: { idToken?: unknown }, attested: ReturnType<Companies['attestations']>): Promise<{ claims: Awaited<ReturnType<typeof verifyIdToken>>; groups: string[]; device?: { subject: string; serial: string; validTo: string } } | { problem: string; of: 'identity' | 'device' | 'directory' } | undefined> {
+    const config = this.node.config.attestor;
+    if (!config || typeof opened.idToken !== 'string') return undefined;
+    const claims = await verifyIdToken(opened.idToken, config.issuer, config.audience).catch(() => undefined);
+    if (!claims) return undefined;
+    // The sign-in must be this identity's own (0siqvEzB): colleagues read the sealed sign-ins and could copy a box, and
+    // whoever sees a token could hand it in as theirs. The token's nonce names the identity it was asked for; one without
+    // (a refreshed token) only renews who it vouched for already.
+    const handedIn = opened as { did?: unknown; salt?: unknown };
+    const salt = typeof handedIn.salt === 'string' ? handedIn.salt : undefined;
+    const bound = !!salt && claims.nonce === signInNonce(person, salt);
+    const renews = attested.get(person)?.subject === claims.sub;
+    const now = new Date(this.node.clock()).toISOString();
+    const taken = [...attested].some(([did, a]) => did !== person && a.subject === claims.sub && a.until > now);
+    const problem =
+      handedIn.did !== person ? 'this sign-in was handed in by someone else'
+      : salt && claims.nonce !== undefined && !bound ? 'this sign-in was made for another identity'
+      : !bound && !renews ? "this sign-in isn't tied to this identity: sign in from Weave on this computer"
+      : taken ? `${claims.email ?? claims.sub} is vouched for as another identity: that one has to lapse or be removed first`
+      : undefined;
+    if (problem) return { problem, of: 'identity' };
+    // With SCIM on, the directory decides: deactivated or unknown people aren't vouched for, and its groups count (stage 12).
+    let groups = claims.groups;
+    if (this.node.config.scim) {
+      const directory = this.#scimDirectory();
+      // The directory decides for those it knows: deactivated or deleted aren't vouched for; the rest get its groups.
+      // Those it doesn't know yet (before the first provisioning) keep their sign-in's groups.
+      const { user, deleted } = findPerson(directory, { subject: claims.sub, email: claims.email });
+      if (deleted || (user && !user.active)) return { problem: "the company's directory says this account is out", of: 'directory' };
+      if (user) groups = groupsOf(directory, user.id);
+    }
+    // With a device authority, only sign-ins from the company's computers.
+    const ca = this.#orgOf(space)?.deviceCA;
+    const checked = ca ? inspectDevice((opened as { device?: unknown }).device, ca, person, opened.idToken, this.node.clock()) : undefined;
+    if (checked && 'problem' in checked) return { problem: checked.problem, of: 'device' };
+    return { claims, groups, ...(checked ? { device: checked.device } : {}) };
+  }
+
+  /** For the key desk (keydesk.ts): until when a sign-in this person hands in now holds, or why it doesn't count. */
+  async signInHolds(id: string, person: Did, opened: unknown): Promise<{ until: number } | { problem: string }> {
+    const space = this.core.spaces.get(id);
+    if (!space || !opened || typeof opened !== 'object') return { problem: 'no sign-in to check' };
+    const checked = await this.#checkSignIn(space, person, opened as { idToken?: unknown }, this.attestations(space, this.node.identity.author));
+    if (!checked) return { problem: "this isn't a current sign-in of the company: sign in again" };
+    return 'problem' in checked ? checked : { until: checked.claims.exp * 1000 };
+  }
+
+  /**
+   * For the key desk: a new account of this company, whose sign-in it checked, comes into the company group with its
+   * enrollment link. The link has to be live, and theirs (joinProven). The keys it goes on with: the link's may be older.
+   */
+  letIn(id: string, person: Did, invite: string, proof: string): Record<string, string> | undefined {
+    const group = this.core.spaces.get(id);
+    if (!group || !this.#orgOf(group)) return undefined;
+    const state = this.core.state(group);
+    const said = this.core.decodedIn(group.id).map((d) => ({ kind: d.inner.kind, by: d.event.author, body: d.inner.body as { invite?: unknown; expires?: unknown } | null })).filter((d) => d.body?.invite === invite);
+    const now = new Date(this.node.clock()).toISOString();
+    const live = said.some((d) => d.kind === KIND_INVITE && state.members.has(d.by) && typeof d.body!.expires === 'string' && d.body!.expires >= now) && !said.some((d) => d.kind === KIND_INVITE_CLOSE);
+    if (!live || !joinProven(invite, proof, spaceScope(group), person)) return undefined;
+    if (!state.members.has(person)) this.node.replica.write(this.node.identity, sealFor(this.core.managed.cipher(group), { kind: KIND_ADMIT, body: { member: person } }));
+    return this.core.keysForNewcomers(group).keys;
+  }
+
+  /** The company's directory (SCIM) says the person it vouched for here is out. */
+  deactivated(id: string, person: Did): boolean {
+    const space = this.core.spaces.get(id);
+    const known = space && this.node.config.scim ? this.attestations(space, this.node.identity.author).get(person) : undefined;
+    if (!known) return false;
+    const { user, deleted } = findPerson(this.#scimDirectory(), { subject: known.subject, email: known.email });
+    return !!deleted || (!!user && !user.active);
   }
 
   /**

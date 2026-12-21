@@ -1146,18 +1146,18 @@ function line(item: FeedItem): string {
 
 /** A key service, as the command line names it (stage 16: AWS KMS and Google Cloud KMS too). */
 const PROVIDER_USAGE = [
-  'vault <address> <transit key> [jwt role]',
+  'vault <address> <transit key>',
   'azure <key vault url> <key> <tenant> <client id>',
-  'aws <region> <key arn|alias/…> <role arn people take on>',
-  'gcp <projects/…/cryptoKeys/…> <projects/…/workloadIdentityPools/…/providers/…>',
+  'aws <region> <key arn|alias/…>',
+  'gcp <projects/…/cryptoKeys/…>',
 ].join('\n     | ');
 
 function providerArgs(args: string[]): CreateCompanyInput['provider'] | undefined {
   const [kind, a, b, c, d] = args;
-  if (kind === 'vault' && a && b) return { kind, address: a, key: b, ...(c ? { jwt: { role: c } } : {}) };
+  if (kind === 'vault' && a && b) return { kind, address: a, key: b };
   if (kind === 'azure' && a && b) return { kind, vault: a, key: b, ...(c ? { tenant: c } : {}), ...(d ? { clientId: d } : {}) };
-  if (kind === 'aws' && a && b) return { kind, region: a, key: b, ...(c ? { role: c } : {}) };
-  if (kind === 'gcp' && a) return { kind, key: a, ...(b ? { workload: b } : {}) };
+  if (kind === 'aws' && a && b) return { kind, region: a, key: b };
+  if (kind === 'gcp' && a) return { kind, key: a };
   return undefined;
 }
 
@@ -2143,13 +2143,14 @@ ${postLine(p)}`);
       const b = await backend();
       // No token: sign in with your company account again, in the browser.
       if (!token) {
-        if (space) throw new Error('usage: weave sso   (sign in with your company account again)   or   weave sso <space> <id token>');
+        if (space) throw new Error('usage: weave sso   (sign in with your company account again)   or   weave sso <space> -   (an id token, read from the input)');
         console.error('signing in with your company account in the browser…');
         const s = await b.companySignIn();
         return out(s, () => `signed in to ${s.name}${s.account ? ` as ${s.account}` : ''}${s.renews ? '; it renews by itself' : ''}`);
       }
-      if (!space) throw new Error('usage: weave sso <space> <id token>');
-      await b.signIn({ space, idToken: token });
+      // As an argument the token would stay in the shell's history: `-` reads it from the input.
+      const idToken = token === '-' ? (await new Response(process.stdin as never).text()).trim() : token;
+      await b.signIn({ space, idToken });
       return out({ ok: true }, () => `handed in for ${space}: a token from elsewhere only renews a sign-in the company vouches for already (a first one goes through "weave sso", in the browser)`);
     }
 
