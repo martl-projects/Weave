@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import createTestnet from 'hyperdht/testnet.js';
-import { StorageNode, storageServer, WeaveNode, type StorageNetwork } from '@weave/node';
+import { PlanStore, StorageNode, storageServer, WeaveNode, type StorageNetwork } from '@weave/node';
 import { sync } from '../../../packages/node/test/helpers/people.ts';
 import { simulator } from './simulators.ts';
 
@@ -60,7 +60,8 @@ FileHandle.standardOutput.write(try JSONSerialization.data(withJSONObject: notic
       execFileSync('xcrun', ['simctl', 'push', device, 'app.weave.chat', file]);
       return { status: 200, body: '' };
     };
-    StorageNode.openIn(store, { perDay: 5, perAddress: 5 });
+    // As Weave Web's storage node is: anyone makes links, within their allowance. The phone's account is one of its own.
+    PlanStore.allowIn(store, '*');
     const storage = await StorageNode.open({ dir: store, network, push: { subject: 'https://web.example', apns, apnsPost } });
     const probe = createServer();
     await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));

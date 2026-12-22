@@ -181,4 +181,23 @@ describe('SqliteStore', () => {
       console.error = log;
     }
   });
+  it("stops when a home's database can't be opened, instead of starting on an empty store", async () => {
+    const dir = temp();
+    const node = WeaveNode.init('martl', dir);
+    await node.createGroup('Familie');
+    await node.close();
+    const home = resolveHome(dir);
+    // Sorting never needs a temporary file: a service may write only in its home.
+    const store = new SqliteStore(join(home.dir, 'weave.db'));
+    expect((store as unknown as { db: { prepare(sql: string): { get(): unknown } } }).db.prepare('PRAGMA temp_store').get()).toEqual({ temp_store: 2 });
+    store.close();
+    // The database is there and doesn't open (here: it isn't one any more).
+    for (const rest of ['-wal', '-shm']) rmSync(join(home.dir, `weave.db${rest}`), { force: true });
+    writeFileSync(join(home.dir, 'weave.db'), 'not a database, as far as SQLite can tell'.repeat(200));
+    const before = readdirSync(home.dir).sort();
+    expect(() => WeaveNode.open(dir)).toThrow(/couldn't open weave\.db/);
+    // Nothing was started next to it: no logs/ of a home from before, no file written anew.
+    expect(existsSync(home.logs)).toBe(false);
+    expect(readdirSync(home.dir).filter((f) => f !== 'node.lock').sort()).toEqual(before.filter((f) => f !== 'node.lock'));
+  });
 });

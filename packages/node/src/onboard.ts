@@ -68,6 +68,8 @@ const DEFAULT_DAYS = 365;
 const PNG = [0x89, 0x50, 0x4e, 0x47];
 /** How long a newcomer's contact link may take to arrive before they're followed without it. */
 const HELLO_WAIT_MS = 120_000;
+/** How long the link a node makes for its own account works: it is used the moment it is made. */
+const OWN_INVITE_MS = 5 * 60_000;
 
 /** What the creator's node keeps of a link, sealed to itself. */
 interface LinkRecord {
@@ -387,6 +389,38 @@ export class Onboarding {
       ...(plan.steps.find((s) => s.do === 'welcome') ? { welcome: (plan.steps.find((s) => s.do === 'welcome') as { text: string }).text } : {}),
       mine: plan.by.did === this.#node.identity.author,
     };
+  }
+
+  /**
+   * An account invitation for this node itself, from its person's own allowance (storageallowances.ts): a link of
+   * theirs that leads nowhere, good once and for a few minutes, made and used in one go. So one more device of someone
+   * who has Weave counts as one of the new accounts their links may make, like anyone they invite.
+   */
+  async ownInvite(storage: string, page: string): Promise<string> {
+    const secret = newPlanSecret();
+    const me = this.#node.identity.author;
+    const name = this.#node.nameOf(me);
+    const plan: OnboardPlan = { v: 1, by: { did: me, ...(name ? { name } : {}) }, title: 'One more device', steps: [] };
+    return withStorage(storage, page, async (client) => {
+      const check = planCheck(secret);
+      const code = await client.putPlan(this.#node.identity, { sealed: sealPlan(plan, secret), check, uses: 1, expires: new Date(Date.now() + OWN_INVITE_MS).toISOString() });
+      const { invite } = await client.takePlan(code, check, true);
+      if (!invite) throw new Error('the storage node gave no account');
+      return invite;
+    });
+  }
+
+  /**
+   * An account invitation from someone else's link, without following it: one use is counted, on its creator's
+   * allowance. An app brings its publisher's link for this (the accounts the app's people get are the publisher's).
+   */
+  async inviteFrom(link: string): Promise<{ invite: string; storage: string; page: string }> {
+    const parts = parseOnboardLink(link);
+    if (!parts) throw new Error('not an onboarding link: it looks like https://…/j/<code>#<secret>');
+    const storage = new URL(storageFor(parts.page)).origin;
+    const { invite } = await withStorage(storage, parts.page, (client) => client.takePlan(parts.code, planCheck(parts.secret), true));
+    if (!invite) throw new Error('the storage node gave no account');
+    return { invite, storage, page: parts.page };
   }
 
   async #open(text: string, storage?: string): Promise<{ link: string; plan: OnboardPlan; parts: NonNullable<ReturnType<typeof parseOnboardLink>>; storage: string }> {

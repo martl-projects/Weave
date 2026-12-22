@@ -993,7 +993,7 @@ export class WeaveNode implements Backend {
     return this.#holder.info() ?? null;
   }
 
-  async holdAt(input: { storage?: string; invite?: string } = {}): Promise<HeldAtInfo> {
+  async holdAt(input: { storage?: string; invite?: string; link?: string } = {}): Promise<HeldAtInfo> {
     // Weave Web's own storage node, reached as its page reaches it; another one as the page it serves itself.
     const named = input.storage?.trim();
     let storage: string;
@@ -1003,7 +1003,22 @@ export class WeaveNode implements Backend {
       throw new Error("that isn't a storage node's address, like https://storage.example.org");
     }
     const page = storage === storageFor(WEB_PAGE) ? WEB_PAGE : storage;
-    return this.useHolder({ storage, page, invite: input.invite?.trim() || undefined });
+    let invite = input.invite?.trim() || undefined;
+    let at = { storage, page };
+    // A phone comes without an invitation. Its account is one of those its person's links may make (ownInvite); where
+    // the storage node makes no links for them, one of those the app's publisher gave it a link for.
+    if (!invite && this.config.holdAtLinks) {
+      try {
+        invite = await this.#onboarding.ownInvite(storage, page);
+      } catch (error) {
+        if (!input.link) throw error;
+        console.warn(`weave: no account from this person's own allowance at ${new URL(storage).host} (${(error as Error).message}): taking the app's link`);
+        const from = await this.#onboarding.inviteFrom(input.link);
+        invite = from.invite;
+        at = { storage: from.storage, page: from.page };
+      }
+    }
+    return this.useHolder({ ...at, invite });
   }
 
   async stopHolding(): Promise<null> {
@@ -2040,6 +2055,27 @@ export class WeaveNode implements Backend {
     this.#swarm = undefined;
   }
 
+  /**
+   * The device slept (a phone's app in the background): its lines to peers, relay and storage node are dead, and
+   * nothing says so. Online anew, on fresh ones, looking for peers directly first. One at a time.
+   */
+  reconnect(): Promise<void> {
+    this.#reconnecting = (this.#reconnecting ?? Promise.resolve())
+      .then(async () => {
+        if (!this.#swarm) return this.goOnline();
+        const relay = this.#relayDht as { destroy?(): Promise<void> } | undefined;
+        this.#relayed = false;
+        this.#relayDht = undefined;
+        await this.goOffline();
+        void relay?.destroy?.().catch(() => {});
+        await this.goOnline();
+        console.log('weave: online anew after sleeping');
+      })
+      .catch((error: Error) => console.error(`weave: not online again: ${error.message}`));
+    return this.#reconnecting;
+  }
+  #reconnecting?: Promise<void>;
+
   /** Go offline and release the home for other processes. */
   async close(): Promise<void> {
     this.#services.stopServiceProcesses();
@@ -2058,6 +2094,9 @@ export class WeaveNode implements Backend {
 
   /** weave.db, taking over an older home's JSON-lines logs once; those logs as they are if that fails. */
   #openStore(home: Home): LogStore {
+    // Only a home from before weave.db has logs/ to go on with. One that has its database and can't open it must not
+    // start on an empty store: it would take itself for a new home, forget what it kept and write next to its data.
+    const before = existsSync(joinPath(home.dir, 'weave.db'));
     try {
       const { store, imported, warning } = openStore(home);
       if (imported) console.error(`weave: moved ${imported} events from logs/ into weave.db (logs/ kept as logs.v1-imported)`);
@@ -2065,7 +2104,11 @@ export class WeaveNode implements Backend {
       this.#sqlite = store;
       return store;
     } catch (error) {
-      console.error(`weave: couldn't open weave.db, using logs/ as before: ${(error as Error).message}`);
+      if (before || !existsSync(home.logs)) {
+        this.#releaseLock();
+        throw new Error(`couldn't open weave.db in ${home.dir}: ${(error as Error).message}. Nothing was changed; the database is as it was`);
+      }
+      console.error(`weave: couldn't move logs/ into weave.db, using logs/ as before: ${(error as Error).message}`);
       return new FileStore(home.logs);
     }
   }

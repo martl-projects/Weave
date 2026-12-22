@@ -232,4 +232,31 @@ describe('a node with an account at a storage node', { timeout: 90_000 }, () => 
     const got = await again.blob(file.ref);
     expect(Buffer.from(got.data, 'base64').equals(Buffer.from(photo))).toBe(true);
   });
+  it("gives one more device its account from its person's own allowance, or from the link an app brings", async () => {
+    // This storage node makes links for those its operator named: a phone that comes by itself gets nothing.
+    const carl = person('Carl', { holdAtLinks: true });
+    await expect(carl.holdAt({ storage: page })).rejects.toThrow('makes no links for you');
+    expect(carl.holder()).toBeUndefined();
+    // The app's publisher is named, and the app brings a link of theirs: the account is one of the publisher's.
+    const pia = person('Pia');
+    await pia.createGroup('App');
+    PlanStore.allowIn(storageDir, pia.identity.did);
+    const made = await pia.createOnboardLink({ target: { kind: 'space', space: 'App' }, page });
+    expect(await carl.holdAt({ storage: page, link: made.link })).toMatchObject({ storage: page });
+    expect(await carl.spaces()).toHaveLength(0);
+
+    // Where anyone makes links (Weave Web's storage node), the phone's account is one of its own person's twenty.
+    PlanStore.allowIn(storageDir, '*');
+    try {
+      const dora = person('Dora', { holdAtLinks: true });
+      expect(await dora.holdAt({ storage: page })).toMatchObject({ storage: page });
+      // Counted on the key that made the link: the node knows nobody's person before their first account is there.
+      expect(storage.allowances.of(dora.identity.did)).toMatchObject({ made: 1 });
+      // A computer without an invitation asks as before, and this node takes nobody without one.
+      const erik = person('Erik');
+      await expect(erik.holdAt({ storage: page })).rejects.toThrow('that invitation is not valid');
+    } finally {
+      PlanStore.allowIn(storageDir, '*', false);
+    }
+  });
 });

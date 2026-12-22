@@ -31,7 +31,17 @@ function database(path: string, readOnly: boolean): SqlDatabase {
   if (!readOnly) mkdirSync(dirname(path), { recursive: true });
   const { DatabaseSync } = sqlite();
   const db = new DatabaseSync(path, { readOnly });
-  if (!readOnly) db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+  // Sorting (building an index, a big ORDER BY) in memory, never in a temporary file: a node run as a service may write
+  // only in its home (systemd's ProtectSystem=strict), and SQLite's temporary folder is then closed to it. An update
+  // that added indexes failed there with "disk I/O error" (martl's always-on node, 21.12.2026).
+  try {
+    db.exec('PRAGMA temp_store = MEMORY;');
+    if (!readOnly) db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;');
+  } catch (error) {
+    // Not held open: whoever looks at the file after this (a backup, a repair) gets at it.
+    db.close();
+    throw error;
+  }
   return db as unknown as SqlDatabase;
 }
 
@@ -52,7 +62,14 @@ export class SqliteStore extends SqlStore {
   readonly path: string;
 
   constructor(path: string, options: { readOnly?: boolean } = {}) {
-    super(database(path, !!options.readOnly), options);
+    const db = database(path, !!options.readOnly);
+    try {
+      super(db, options);
+    } catch (error) {
+      // The schema didn't go in (the disk is full, the file is something else): the file isn't held open after that.
+      (db as unknown as { close(): void }).close();
+      throw error;
+    }
     this.path = path;
     open.add(this);
   }

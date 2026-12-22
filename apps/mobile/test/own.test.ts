@@ -268,7 +268,8 @@ describe("the phone app's worker with a node of its own, on Bare", () => {
     const team = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const apns = { key: team.privateKey.export({ type: 'pkcs8', format: 'pem' }) as string, keyId: 'KEY1234567', teamId: 'TEAM123456', topic: 'app.weave.chat' };
     const apnsPost = async (_host: string, path: string, _headers: Record<string, string>, body: Buffer) => (apple.push({ path, body: JSON.parse(body.toString('utf8')) }), { status: 200, body: '' });
-    StorageNode.openIn(store, { perDay: 5, perAddress: 5 });
+    // As Weave Web's storage node is: anyone makes links, within their allowance. The phone's account is one of its own.
+    PlanStore.allowIn(store, '*');
     const storage = await StorageNode.open({ dir: store, network, push: { subject: 'https://web.example', apns, apnsPost } });
     const probe = createServer();
     await new Promise<void>((resolve) => probe.listen(0, '127.0.0.1', resolve));

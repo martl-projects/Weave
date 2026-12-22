@@ -269,7 +269,10 @@ export class Own {
     const apple = this.#apple;
     // A check on a network of its own takes an account only where it says.
     if (apple && !this.#pushNode && !node.holder() && (this.#storage || !this.#bootstrap?.length)) {
-      const held = await node.holdAt(this.#storage ? { storage: this.#storage } : {});
+      // On its person's own allowance of new accounts; where that storage node makes no links for them, with the link
+      // the app's publisher put in what it ships with (weave.bundle.json, `account`).
+      const link = (bundle as { account?: string }).account;
+      const held = await node.holdAt(this.#storage ? { storage: this.#storage } : link ? { link } : {});
       console.log(`weave: [pushes] this phone's places are held at ${new URL(held.storage).host} now`);
       if (this.#node !== node || this.#apple !== apple) return;
     }
@@ -420,7 +423,9 @@ export class Own {
         return;
       }
       case 'wake': {
-        void this.#node?.goOnline().catch(() => {});
+        // iOS stopped the app in the background and took its sockets: what the node held of peers is dead without
+        // saying so, and nothing came any more. So online anew.
+        void this.#node?.reconnect();
         // The phone may have had no network when it wanted its account at the storage node.
         if (this.#apple && this.#node && !this.#node.pushTargets.on) this.#pushesSoon();
         return;
